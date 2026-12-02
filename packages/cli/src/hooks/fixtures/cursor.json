@@ -1,0 +1,58 @@
+{
+  "sessionStart": {
+    "input": {
+      "session_id": "cursor-session-003",
+      "workspace_roots": ["/workspace/project"]
+    },
+    "expectedNormalized": {
+      "client": "cursor",
+      "event": "sessionStart",
+      "sessionKey": "cursor-session-003",
+      "workspaceRoots": ["/workspace/project"]
+    },
+    "sampleOutput": {
+      "additional_context": "Cursor orientation context"
+    }
+  },
+  "beforeSubmitPrompt": {
+    "input": {
+      "session_id": "cursor-session-003",
+      "prompt": "synthetic cursor prompt"
+    },
+    "expectedNormalized": {
+      "client": "cursor",
+      "event": "beforeSubmitPrompt",
+      "sessionKey": "cursor-session-003",
+      "prompt": "synthetic cursor prompt"
+    }
+  },
+  "postToolUse": {
+    "input": {
+      "conversation_id": "cursor-session-003",
+      "cwd": "/workspace/project",
+      "tool_name": "Write",
+      "tool_input": { "file_path": "/workspace/project/src/index.ts" },
+      "tool_output": "File edited"
+    }
+  },
+  "afterAgentResponse": {
+    "input": {
+      "conversation_id": "cursor-session-003",
+      "model_id": "synthetic-model",
+      "text": "Stable synthetic assistant summary"
+    }
+  },
+  "preCompact": {
+    "input": {
+      "conversation_id": "cursor-session-003",
+      "trigger": "auto"
+    }
+  },
+  "sessionEnd": {
+    "input": {
+      "session_id": "cursor-session-003",
+      "reason": "completed",
+      "final_status": "done"
+    }
+  }
+}

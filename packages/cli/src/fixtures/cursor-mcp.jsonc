@@ -1,0 +1,9 @@
+{
+  // Keep this hand-maintained server.
+  "mcpServers": {
+    "local-tools": {
+      "command": "node",
+      "args": ["tools.mjs"]
+    }
+  }
+}

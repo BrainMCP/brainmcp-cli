@@ -1,0 +1,5 @@
+# Existing Codex configuration remains untouched.
+model = "gpt-5"
+
+[features]
+web_search = true

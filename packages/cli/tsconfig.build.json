@@ -1,0 +1,13 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "noEmit": false,
+    "rootDir": "./src",
+    "paths": {
+      "@brainmcp/agent-config": ["./src/types/agent-config-stub.ts"],
+      "@brainmcp/api-client": ["./src/types/api-client-stub.ts"]
+    }
+  },
+  "include": ["src/**/*.ts", "src/**/*.d.ts"],
+  "exclude": ["src/**/*.test.ts"]
+}

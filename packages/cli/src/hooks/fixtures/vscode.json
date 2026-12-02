@@ -1,0 +1,21 @@
+{
+  "SessionStart": {
+    "input": {
+      "session_id": "vscode-session-004",
+      "cwd": "/workspace/project",
+      "source": "new"
+    },
+    "expectedNormalized": {
+      "client": "vscode",
+      "event": "SessionStart",
+      "sessionKey": "vscode-session-004",
+      "cwd": "/workspace/project"
+    },
+    "sampleOutput": {
+      "hookSpecificOutput": {
+        "hookEventName": "SessionStart",
+        "additionalContext": "VS Code orientation context"
+      }
+    }
+  }
+}

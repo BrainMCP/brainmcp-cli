@@ -1,0 +1,46 @@
+{
+  "name": "@brainmcp/brainmcp",
+  "version": "0.1.51",
+  "description": "Safely configure BrainMCP guidance and MCP connections across agent projects",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/BrainMCP/brainmcp-cli.git",
+    "directory": "packages/cli"
+  },
+  "type": "module",
+  "bin": {
+    "brainmcp": "dist/index.js"
+  },
+  "files": [
+    "dist"
+  ],
+  "exports": {
+    ".": "./dist/index.js"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "build": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\" && tsc -p tsconfig.build.json && node scripts/bundle-agent-config.mjs && node scripts/bundle-hook-runtime.mjs && node -e \"require('node:fs').chmodSync('dist/index.js', 0o755)\"",
+    "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.test.json",
+    "lint": "eslint .",
+    "test": "node scripts/bundle-hook-runtime.mjs && node --import tsx --import ./scripts/test-home.mjs --test \"src/**/*.test.ts\"",
+    "test:package": "node --import tsx scripts/verify-package.mjs",
+    "prepack": "npm run build"
+  },
+  "devDependencies": {
+    "@brainmcp/agent-config": "file:../agent-config",
+    "@brainmcp/api-client": "file:../api-client",
+    "@eslint/js": "^10.0.1",
+    "@types/node": "^22.19.0",
+    "esbuild": "0.28.2",
+    "eslint": "^10.14.0",
+    "tsx": "^4.23.15",
+    "typescript": "6.0.3",
+    "typescript-eslint": "^8.72.1"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "license": "MIT"
+}

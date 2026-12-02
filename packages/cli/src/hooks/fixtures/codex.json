@@ -1,0 +1,32 @@
+{
+  "SessionStart": {
+    "input": {
+      "session_id": "codex-session-002",
+      "cwd": "/workspace/project",
+      "source": "startup",
+      "hook_event_name": "SessionStart"
+    },
+    "expectedNormalized": {
+      "client": "codex",
+      "event": "SessionStart",
+      "sessionKey": "codex-session-002",
+      "cwd": "/workspace/project",
+      "source": "startup"
+    }
+  },
+  "SessionEnd": {
+    "input": {
+      "session_id": "codex-session-002",
+      "transcript_path": "/tmp/synthetic-rollout.jsonl",
+      "reason": "other",
+      "hook_event_name": "SessionEnd"
+    },
+    "expectedNormalized": {
+      "client": "codex",
+      "event": "SessionEnd",
+      "sessionKey": "codex-session-002",
+      "transcriptPath": "/tmp/synthetic-rollout.jsonl",
+      "status": "other"
+    }
+  }
+}

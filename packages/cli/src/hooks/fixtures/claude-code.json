@@ -1,0 +1,86 @@
+{
+  "SessionStart": {
+    "input": {
+      "session_id": "claude-session-001",
+      "cwd": "/workspace/project",
+      "source": "startup",
+      "transcript_path": "/tmp/synthetic-transcript.jsonl"
+    },
+    "expectedNormalized": {
+      "client": "claude-code",
+      "event": "SessionStart",
+      "sessionKey": "claude-session-001",
+      "cwd": "/workspace/project",
+      "source": "startup"
+    },
+    "sampleOutput": {
+      "hookSpecificOutput": {
+        "additionalContext": "Brain context for SessionStart"
+      }
+    }
+  },
+  "UserPromptSubmit": {
+    "input": {
+      "session_id": "claude-session-001",
+      "prompt": "synthetic user task prompt"
+    },
+    "expectedNormalized": {
+      "client": "claude-code",
+      "event": "UserPromptSubmit",
+      "sessionKey": "claude-session-001",
+      "prompt": "synthetic user task prompt"
+    }
+  },
+  "PostToolUse": {
+    "input": {
+      "session_id": "claude-session-001",
+      "tool_name": "brain_remember",
+      "tool_input": {
+        "title": "Synthetic learning",
+        "content": "A durable synthetic learning"
+      },
+      "tool_result": {
+        "action": "created",
+        "neuronId": "00000000-0000-0000-0000-000000000001"
+      }
+    },
+    "expectedNormalized": {
+      "client": "claude-code",
+      "event": "PostToolUse",
+      "sessionKey": "claude-session-001",
+      "toolName": "brain_remember"
+    }
+  },
+  "PreCompact": {
+    "input": {
+      "session_id": "claude-session-001"
+    },
+    "expectedNormalized": {
+      "client": "claude-code",
+      "event": "PreCompact",
+      "sessionKey": "claude-session-001"
+    }
+  },
+  "Stop": {
+    "input": {
+      "session_id": "claude-session-001",
+      "stop_hook_active": true
+    },
+    "expectedNormalized": {
+      "client": "claude-code",
+      "event": "Stop",
+      "sessionKey": "claude-session-001",
+      "stopHookActive": true
+    }
+  },
+  "SessionEnd": {
+    "input": {
+      "session_id": "claude-session-001"
+    },
+    "expectedNormalized": {
+      "client": "claude-code",
+      "event": "SessionEnd",
+      "sessionKey": "claude-session-001"
+    }
+  }
+}
