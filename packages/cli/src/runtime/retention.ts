@@ -1,7 +1,9 @@
+import { pruneRuleInjectionState } from './rule-matcher.js';
+import { pruneRulesCache } from './rules-cache.js';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { getBrainHome, assertNotSymlink, resolveStateDir } from './storage.js';
+import { getBrainHome, assertNotSymlink, readSafeJson, resolveStateDir, writeAtomic0600 } from './storage.js';
 import { listQueueItems, removeQueueItem } from './queue.js';
 import { isProcessAlive, removeLockIfStill } from './lock.js';
 import { logRuntimeEvent } from './diagnostics.js';
@@ -122,13 +124,20 @@ export function claimThrottledPrune(baseDir?: string, now = Date.now(), interval
   try {
     const stateDir = resolveStateDir(baseDir ?? getBrainHome());
     const stamp = path.join(stateDir, PRUNE_STAMP_FILE);
-    if (fs.existsSync(stamp)) {
-      assertNotSymlink(stamp);
-      const last = Number((JSON.parse(fs.readFileSync(stamp, 'utf8')) as { at?: unknown }).at);
-      if (Number.isFinite(last) && now - last >= 0 && now - last < intervalMs) return false;
+    let existing: { at: number } | null = null;
+    try {
+      existing = readSafeJson(stamp, (data): { at: number } => {
+        if (!data || typeof data !== 'object') throw new Error('Invalid prune stamp');
+        const at = Number((data as { at?: unknown }).at);
+        if (!Number.isFinite(at)) throw new Error('Invalid prune stamp timestamp');
+        return { at };
+      });
+    } catch {
+      const stat = fs.lstatSync(stamp, { throwIfNoEntry: false });
+      if (stat && (!stat.isFile() || (process.getuid && stat.uid !== process.getuid()))) return true;
     }
-    fs.mkdirSync(stateDir, { recursive: true, mode: 0o700 });
-    fs.writeFileSync(stamp, JSON.stringify({ at: now }), { mode: 0o600 });
+    if (existing && now - existing.at >= 0 && now - existing.at < intervalMs) return false;
+    writeAtomic0600(stamp, JSON.stringify({ at: now }));
     return true;
   } catch {
     // An unreadable or unwritable stamp should not stop retention: prune.
@@ -149,6 +158,7 @@ export function pruneLocalState(options?: PruneOptions): PruneResult {
   const maxSessionAge = options?.maxSessionAgeMs ?? FOURTEEN_DAYS_MS;
   const maxBlockedHostSessionAge = Math.max(maxSessionAge, BLOCKED_HOST_SESSION_MAX_AGE_MS);
   const maxLogSize = options?.maxLogSizeBytes ?? FIVE_MB_BYTES;
+  try { pruneRulesCache(baseDir, now); pruneRuleInjectionState(baseDir, now); } catch { /* Best-effort cache retention. */ }
 
   let prunedQueueCount = 0;
   const prunedUndelivered: PrunedUndeliveredCounts = { total: 0, manual: 0, active: 0, failed: 0, cancelled: 0 };

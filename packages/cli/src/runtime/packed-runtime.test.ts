@@ -17,6 +17,7 @@ import { buildHookCommand, PROJECT_HOOK_RUNTIME } from '../hooks/managed-hooks.j
 
 const packageRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const bundleScript = path.join(packageRoot, 'scripts', 'bundle-hook-runtime.mjs');
+const INSTALLED_LOGIN = 'npx --yes @brainmcp/brainmcp@latest login';
 
 describe('packaged hook runtime', () => {
   let tempDir: string;
@@ -85,9 +86,10 @@ describe('packaged hook runtime', () => {
     });
     const result = run();
     assert.equal(result.status, 0, result.stderr);
-    // The bundle answered (the shim's own fallback is a bare `{}`), with the shim's argv.
+    // The bundle answered (the shim's own fallback is a bare `{}`), with the shim's argv. `init`
+    // leaves no `brainmcp` on PATH, so the sign-in prompt names npx.
     assert.deepEqual(JSON.parse(result.stdout), {
-      hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: loginOrientationMessage() },
+      hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: loginOrientationMessage(INSTALLED_LOGIN) },
     });
 
     // A shim whose runtime is gone fails open: an empty answer and exit 0.
@@ -117,7 +119,7 @@ describe('packaged hook runtime', () => {
     const answersFromBundle = (result: ReturnType<typeof run>) => {
       assert.equal(result.status, 0, result.stderr);
       assert.deepEqual(JSON.parse(result.stdout), {
-        hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: loginOrientationMessage() },
+        hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: loginOrientationMessage(INSTALLED_LOGIN) },
       });
     };
 
@@ -134,7 +136,7 @@ describe('packaged hook runtime', () => {
     answersFromBundle(run('vscode', 'SessionStart'));
     const cursor = run('cursor', 'sessionStart');
     assert.equal(cursor.status, 0, cursor.stderr);
-    assert.deepEqual(JSON.parse(cursor.stdout), { additional_context: loginOrientationMessage() });
+    assert.deepEqual(JSON.parse(cursor.stdout), { additional_context: loginOrientationMessage(INSTALLED_LOGIN) });
 
     // The same brain home rule as the runtime: BRAINMCP_HOME, then BRAIN_HOME, then ~/.brainmcp.
     fs.rmSync(path.join(home, '.brainmcp'), { recursive: true });

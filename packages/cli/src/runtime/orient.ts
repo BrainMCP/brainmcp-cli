@@ -1,3 +1,5 @@
+import { extractRuleDirective } from '@brainmcp/types/rule-delivery';
+import { brainmcpCommand } from '../lib/cli-command.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -8,10 +10,15 @@ import { OAuthRefreshFailedError } from '../lib/oauth-client.js';
 import { COMPANION_WORKSPACES_PATH } from '../lib/endpoints.js';
 import { isWorkspaceUuid, normalizeWorkspaceId } from '../lib/cli-contracts.js';
 import type { StoredCredentials } from '../lib/credentials.js';
-import { resolveStateDir } from './storage.js';
+import { getAccountStateDir, getBrainHome, getCurrentAccountId, readPreferences, resolveStateDir } from './storage.js';
+import { fetchRulesCache, rejectRulesCache, readRulesCache, ruleCacheWriteToken, saveRulesCache } from './rules-cache.js';
+import { withSessionLock } from './lock.js';
+import { cleanupNativeRules, listNativeRuleRecords, nativeRulesMatch, supportsNativeRules, syncNativeRules } from './rules-sync.js';
 import { logRuntimeEvent } from './diagnostics.js';
 
-export const ORIENT_CONTEXT_MAX_CHARS = 2_700;
+export const PLUGIN_ORIENT_CONTEXT_MAX_CHARS = 2_700;
+export const INIT_ORIENT_CONTEXT_MAX_CHARS = 7_500;
+export const ORIENT_CONTEXT_MAX_CHARS = PLUGIN_ORIENT_CONTEXT_MAX_CHARS;
 /** `mustSurfaceToUser` actions shown in the hook packet, one bounded line each. */
 const ORIENT_MAX_SURFACED_ACTIONS = 3;
 const ORIENT_SURFACED_ACTION_MAX_CHARS = 240;
@@ -124,15 +131,16 @@ function clipContext(text: string, maxChars: number): string {
   return `${text.slice(0, Math.max(0, maxChars - 1)).replace(/[\uD800-\uDBFF]$/, '')}…`;
 }
 
-/** Rule bodies (local and parent together) the hook packet shows in full or as excerpts. */
-const ORIENT_MAX_RULE_BODIES = 5;
-const ORIENT_RULE_BODY_MAX_CHARS = 400;
-
-function ruleLine(label: string, rawBody: string): string {
-  const body = rawBody.trim();
-  return body.length > ORIENT_RULE_BODY_MAX_CHARS
-    ? `${label} excerpt (incomplete): ${clipContext(body, ORIENT_RULE_BODY_MAX_CHARS + 1)}`
-    : `${label}: ${body}`;
+function clipOrientBytes(text: string, budget: number): string {
+  if (Buffer.byteLength(text, 'utf8') <= budget) return text;
+  let size = Buffer.byteLength('…');
+  let end = 0;
+  for (const point of text) {
+    size += Buffer.byteLength(point, 'utf8');
+    if (size > budget) break;
+    end += point.length;
+  }
+  return budget >= Buffer.byteLength('…') ? text.slice(0, end) + '…' : '';
 }
 
 const PARENT_STATUS_TEXT: Record<string, string> = {
@@ -186,7 +194,8 @@ function readParentContext(value: unknown): { summary: string; rules: string[]; 
     incomplete: rules.length !== listed.length || (value.status === 'available' && pageIncomplete) };
 }
 
-function formatOrientDetails(payload: unknown, expectedWorkspaceId?: string): string {
+function formatOrientDetails(payload: unknown, expectedWorkspaceId?: string, maxBytes = PLUGIN_ORIENT_CONTEXT_MAX_CHARS,
+  native?: { summary: string; current?: true; conditionalCount?: number }): string {
   const workspace = isRecord(payload) && isRecord(payload.workspace) ? payload.workspace : undefined;
   if (!workspace || typeof workspace.id !== 'string' || !workspace.id.trim()
     || typeof workspace.name !== 'string' || !workspace.name.trim()
@@ -241,32 +250,65 @@ function formatOrientDetails(payload: unknown, expectedWorkspaceId?: string): st
     }
   }
 
+  if (native) lines.push(native.summary);
+  const nativeCurrent = native?.current === true;
   const rules = isRecord(data.rules) ? data.rules : undefined;
-  const items = Array.isArray(rules?.items) ? rules.items : [];
-  const validRules = items.filter((rule): rule is Record<string, unknown> & { body: string } =>
-    isRecord(rule) && typeof rule.body === 'string' && Boolean(rule.body.trim()));
-  const responseCap = isRecord(data.responseCap) ? data.responseCap : undefined;
+  const items = Array.isArray(rules?.items) ? rules.items.filter(isRecord).filter((item) => !nativeCurrent || item.triggers || item.triggersDeferred) : [];
+  if (isRecord(data.omissions) && data.omissions.rulesWithheld === true) {
+    lines.push('Workspace Rules are withheld for this connection. Read Rules through an authorized host MCP connection before dependent work.');
+  }
+  const cap = isRecord(data.responseCap) ? data.responseCap : undefined;
   const parent = readParentContext(data.parentContext);
-  // `rules.status` is optional ('ok' | 'unavailable'); older servers omit it. An
-  // unavailable Rule set is never an empty one, even with zero items.
-  const rulesUnavailable = rules?.status === 'unavailable';
-  if (rulesUnavailable) {
+  if (parent) lines.push(parent.summary);
+  if (rules?.status === 'unavailable') {
     lines.push('Brain Rules could not be loaded; do not assume this workspace has no Rules. Retry brain_workspace_overview before dependent work.');
   }
-  // Local and parent Rule bodies share one bound, local first.
-  if (!rules || !Array.isArray(rules.items) || validRules.length !== items.length
-    || items.length + (parent?.rules.length ?? 0) > ORIENT_MAX_RULE_BODIES || rules.truncated === true || rulesUnavailable
-    || (Array.isArray(rules.omittedRules) && rules.omittedRules.length > 0)
-    || parent?.incomplete === true
-    || responseCap?.applied === true) {
-    lines.push('Rules or other context are incomplete; recover omitted content through brain_workspace_overview and exact reads.');
+  const deferredRules = items.some((item) => item.triggersDeferred || (item.directiveSource === 'extracted_preview' && !item.bodyComplete));
+  const omittedRules = rules?.truncated === true || Boolean(Array.isArray(rules?.omittedRules) && rules.omittedRules.length);
+  const unresolved = deferredRules || (omittedRules && (!nativeCurrent || Boolean(native?.conditionalCount))) ||
+    (!nativeCurrent && (!Array.isArray(rules?.items) || rules.items.length !== items.length || rules.status === 'unavailable')) ||
+    cap?.applied === true || parent?.incomplete;
+  const overviewRecovery = 'Rules or other context are incomplete; recover omitted content through brain_workspace_overview and exact reads.';
+  const bundle = rules?.rulesFormat === 'v2' && isRecord(rules.bundleNextCall) && typeof rules.bundleNextCall.resourceUri === 'string'
+    ? rules.bundleNextCall.resourceUri : undefined;
+  const bundleRecovery = bundle ? `Read ${bundle} and follow its continuations before Rule-dependent work.` : overviewRecovery;
+  const recovery = (parent?.incomplete || parent?.rules.length) && bundle ? `${overviewRecovery} ${bundleRecovery}` : bundleRecovery;
+  if (rules?.rulesFormat === 'v2' && items.length) lines.push('If Rules conflict, Workspace overrides Parent, which overrides Account.');
+  const header = lines.join('\n');
+  const ruleLabel = (item: Record<string, unknown>, preview = false): string => {
+    const scope = item.scope === 'global' ? 'Account ' : item.scope === 'workspace' ? 'Workspace ' : '';
+    const name = scope + (preview ? 'Rule preview (incomplete)' : 'Rule');
+    if (!isRecord(item.triggers)) return name;
+    const conditions = Object.entries(item.triggers).flatMap(([kind, values]) =>
+      Array.isArray(values) ? [`${kind} ${values.filter((value) => typeof value === 'string').join(', ')}`] : []);
+    return `Conditional ${name} (applies when matching ${conditions.join('; ')})`;
+  };
+  const rendered = items.map((item) => {
+    if (item.triggersDeferred) return '';
+    if (typeof item.body === 'string' && item.body.trim()) return `${ruleLabel(item)}: ${item.body}`;
+    if (typeof item.directive !== 'string' || !item.directive.trim()) return '';
+    return `${ruleLabel(item, item.directiveSource !== 'authored')}: ${item.directive}`;
+  });
+  const parentLines = parent?.rules.map((body) => `Parent Rule: ${body}`) ?? [];
+  const full = [header, ...(unresolved || rendered.some((line) => !line) ? [recovery] : []), ...rendered.filter(Boolean), ...parentLines].join('\n');
+  if (Buffer.byteLength(full) <= maxBytes) return full;
+
+  // Keep the recovery instruction when a local hook byte budget forces a smaller representation.
+  const head = clipOrientBytes(header, Math.max(0, maxBytes - Buffer.byteLength(recovery) - 1));
+  let compact = `${head}
+${recovery}`.trimStart();
+  for (const item of items) {
+    if (item.triggersDeferred) continue;
+    const directive = typeof item.body === 'string'
+      ? extractRuleDirective(item.body, item.directiveSource === 'authored' && typeof item.directive === 'string' ? item.directive : null)
+      : item;
+    if (typeof directive.directive !== 'string' || !directive.directive.trim()) continue;
+    const label = ruleLabel(item, directive.directiveSource !== 'authored');
+    const line = `
+${label}: ${directive.directive}`;
+    if (Buffer.byteLength(compact) + Buffer.byteLength(line) <= maxBytes) compact += line;
   }
-  for (const rule of validRules.slice(0, ORIENT_MAX_RULE_BODIES)) lines.push(ruleLine('Rule', rule.body));
-  if (parent) {
-    lines.push(parent.summary);
-    for (const body of parent.rules.slice(0, Math.max(0, ORIENT_MAX_RULE_BODIES - validRules.length))) lines.push(ruleLine('Parent Rule', body));
-  }
-  return lines.join('\n');
+  return clipOrientBytes(compact, maxBytes);
 }
 
 /**
@@ -279,14 +321,15 @@ function paidPlanOrientation(error: unknown, workspaceId: string): string | unde
 }
 
 export function formatOrientAdditionalContext(payload: unknown): string {
-  return clipContext(`${ORIENT_PACKET_HEADER}\n${formatOrientDetails(payload)}`, ORIENT_CONTEXT_MAX_CHARS);
+  const budget = ORIENT_CONTEXT_MAX_CHARS - Buffer.byteLength(ORIENT_PACKET_HEADER) - 1;
+  return `${ORIENT_PACKET_HEADER}\n${formatOrientDetails(payload, undefined, budget)}`;
 }
 
 /**
  * The command a user runs to start a companion sign-in. A plugin install has no
  * `brainmcp` on PATH, so its hooks pass the vendored CLI's own command instead.
  */
-export const DEFAULT_COMPANION_LOGIN_COMMAND = 'brainmcp login';
+export const DEFAULT_COMPANION_LOGIN_COMMAND = brainmcpCommand('login');
 
 export function loginOrientationMessage(loginCommand: string = DEFAULT_COMPANION_LOGIN_COMMAND): string {
   return `BrainMCP CLI is not signed in. No remote request was made. Host MCP access is independent: use the host brain_* tools to orient if connected. Run \`${loginCommand}\` to enable companion orientation.`;
@@ -516,16 +559,36 @@ export async function fetchSessionStartOrientation(input: {
   baseDir?: string;
   cwd?: string;
   workspaceRoots?: string[];
-  /** Shown in sign-in prompts; defaults to `brainmcp login`. */
+  maxContextBytes?: number;
+  host?: string;
+  renderCurrentRules?: (etag: string, authorizationId: string) => Promise<string | undefined>;
+  /** Shown in sign-in prompts; defaults to `DEFAULT_COMPANION_LOGIN_COMMAND`. */
   loginCommand?: string;
 }): Promise<string> {
   let requestDeadline = (input.deadlineAt ?? Date.now() + SESSION_START_TIMEOUT_MS) - SESSION_START_REPORT_MARGIN_MS;
   const remainingMs = () => Math.max(1, requestDeadline - Date.now());
+  const brainHome = input.baseDir ?? getBrainHome();
+  const activeAccountId = getCurrentAccountId(brainHome);
+  const activeStateDir = activeAccountId ? getAccountStateDir(brainHome, activeAccountId) : undefined;
+  let grantWriteToken: string | undefined;
+  if (activeStateDir) {
+    try {
+      grantWriteToken = ruleCacheWriteToken(activeStateDir);
+    } catch {
+      grantWriteToken = undefined;
+    }
+  }
+  const cleanRejectedGrant = async () => {
+    if (activeAccountId && getCurrentAccountId(brainHome) === activeAccountId) {
+      await cleanupNativeRules({ brainHome, accountId: activeAccountId, clearCache: true, expectedCacheWriteToken: grantWriteToken });
+    }
+  };
   const initial = resolveOrientWorkspaceId(input.creds);
   if (initial.reason === 'login') {
     return loginOrientationMessage(input.loginCommand);
   }
   if (input.creds?.authType === 'oauth' && input.creds.reauthRequired) {
+    await cleanRejectedGrant();
     return reauthOrientationMessage(input.loginCommand);
   }
 
@@ -554,7 +617,9 @@ export async function fetchSessionStartOrientation(input: {
     try {
       refreshed = await input.apiClient.refreshAccessTokenIfExpiring({ timeoutMs: remainingMs(), signal: input.signal });
     } catch (error) {
-      throw new OrientRequestsFailedError([classifyRefreshFailure(error)]);
+      const failure = classifyRefreshFailure(error);
+      if (needsLogin(failure)) await cleanRejectedGrant();
+      throw new OrientRequestsFailedError([failure]);
     }
     if (refreshed) {
       logRuntimeEvent('info', 'orient_access_refreshed', {
@@ -576,7 +641,10 @@ export async function fetchSessionStartOrientation(input: {
     } catch (error) {
       // A dead grant must surface as "sign in again", not as an unresolved workspace.
       const failure = classifyOrientFailure(error);
-      if (needsLogin(failure)) throw new OrientRequestsFailedError([failure]);
+      if (needsLogin(failure)) {
+        await cleanRejectedGrant();
+        throw new OrientRequestsFailedError([failure]);
+      }
       fallbackWorkspaceId = null;
     }
   }
@@ -587,18 +655,136 @@ export async function fetchSessionStartOrientation(input: {
   ])];
   if (workspaceIds.length === 0) return selectWorkspaceOrientationMessage();
 
+  const projectRoot = roots.length === 1 && projectResolutions[0]?.kind === 'workspace' ? path.dirname(projectResolutions[0].configPath) : undefined;
+  const accountId = projectRoot && supportsNativeRules(input.host) && activeAccountId === getCurrentAccountId(brainHome) ? activeAccountId : null;
+  let nativeRecord: ReturnType<typeof listNativeRuleRecords>[number] | undefined;
+  if (accountId) {
+    try {
+      nativeRecord = listNativeRuleRecords(brainHome, accountId).find((record) => record.projectRoot === projectRoot && record.host === input.host);
+    } catch {
+      nativeRecord = undefined;
+    }
+  }
+  let ruleMatchingEnabled = false;
+  try {
+    ruleMatchingEnabled = Boolean(readPreferences(brainHome)?.ruleMatchingEnabled);
+  } catch {
+    ruleMatchingEnabled = false;
+  }
+  const stateDir = accountId && input.host === 'claude-code' && ruleMatchingEnabled ? activeStateDir : undefined;
   const results = await Promise.allSettled(
     workspaceIds.map(async (workspaceId) => {
+      let writeToken: string | undefined;
+      let observed: ReturnType<typeof readRulesCache> = null;
+      if (activeStateDir) {
+        try {
+          writeToken = ruleCacheWriteToken(activeStateDir, workspaceId);
+        } catch {
+          writeToken = undefined;
+        }
+        try {
+          observed = readRulesCache(activeStateDir, workspaceId);
+        } catch {
+          observed = null;
+        }
+      }
+      const cleanDenied = async () => {
+        // Denial applies to all hosts sharing this account and workspace.
+        if (!activeAccountId || getCurrentAccountId(brainHome) !== activeAccountId) return;
+        await cleanupNativeRules({ brainHome, accountId: activeAccountId, workspaceId, clearCache: true, expectedCache: observed, expectedCacheWriteToken: writeToken });
+      };
       let payload: unknown;
       try {
-        payload = await input.apiClient.request<unknown>(`/api/workspaces/${apiPathSegment(workspaceId)}/orient`,
+        payload = await input.apiClient.request<unknown>(`/api/workspaces/${apiPathSegment(workspaceId)}/orient?rulesFormat=v2`,
           { timeoutMs: remainingMs(), signal: input.signal });
       } catch (error) {
+        const failure = classifyOrientFailure(error);
+        if (needsLogin(failure)) await cleanRejectedGrant();
+        else if (failure.status === 403 || failure.status === 404) await cleanDenied();
         const paused = paidPlanOrientation(error, workspaceId);
-        if (paused) return paused;
+        if (paused) return { paused };
         throw error;
       }
-      return formatOrientDetails(payload, workspaceId);
+      let native: Parameters<typeof formatOrientDetails>[3];
+      let matchedRules: string | undefined;
+      if (isRecord(payload) && payload.workspace && isRecord(payload.workspace) && payload.workspace.id === workspaceId) {
+        const rules = isRecord(payload.rules) ? payload.rules : undefined;
+        // Once orientation contradicts the cache, prompt and tool hooks must no
+        // longer use it, even if the optional refresh runs out of time.
+        if (stateDir && typeof rules?.rulesEtag === 'string' && input.creds?.authorizationId) {
+          if (observed && (observed.rulesEtag !== rules.rulesEtag || observed.authorizationId !== input.creds.authorizationId) &&
+              getCurrentAccountId(brainHome) === accountId && writeToken === ruleCacheWriteToken(stateDir, workspaceId)) {
+            if (rejectRulesCache(stateDir, observed)) {
+              observed = null;
+              writeToken = ruleCacheWriteToken(stateDir, workspaceId);
+            }
+          }
+        }
+        if (isRecord(payload.omissions) && payload.omissions.rulesWithheld === true) {
+          try {
+            await cleanDenied();
+          } catch {
+            native = { summary: 'Local Rule cleanup was incomplete. Run brainmcp rules status and check remaining files before continuing.' };
+          }
+        } else if (projectRoot && accountId && nativeRecord?.workspaceId === workspaceId && nativeRulesMatch(nativeRecord, rules?.rulesEtag)) {
+          native = { current: true, conditionalCount: nativeRecord.scopedCount,
+            summary: `Synced project Rules: ${nativeRecord.ruleCount} Rules in ${path.basename(nativeRecord.managedPath)} (etag ${nativeRecord.rulesEtag.slice(0, 12)}).` };
+        } else if (projectRoot && accountId && nativeRecord?.workspaceId === workspaceId && typeof rules?.rulesEtag === 'string' && input.creds?.authorizationId) {
+          native = { summary: 'The project Rule file may be stale or visible to Git. Check its ignore settings. Use these current Rules and recover incomplete bodies through host MCP.' };
+          if (remainingMs() > 300) {
+            const refresh = new AbortController();
+            const timeout = setTimeout(() => refresh.abort(), remainingMs());
+            const signal = input.signal ? AbortSignal.any([input.signal, refresh.signal]) : refresh.signal;
+            try {
+              await syncNativeRules({ api: input.apiClient, brainHome, accountId, cwd: projectRoot, workspaceId,
+                host: nativeRecord.host, authorizationId: input.creds.authorizationId, expectedEtag: rules.rulesEtag, expectedRecord: nativeRecord,
+                orientationCache: writeToken === undefined ? undefined : { observed, writeToken },
+                signal, commitFriendly: nativeRecord.excludeEntry === null });
+              native = { summary: 'The project Rule file was refreshed. Use these current Rules for this session.' };
+            } catch {
+              // A fresh inline packet is still useful if the optional local refresh ran out of time.
+            } finally { clearTimeout(timeout); }
+          }
+        }
+        if (stateDir && typeof rules?.rulesEtag === 'string' && input.creds?.authorizationId && remainingMs() > 300 &&
+            !(isRecord(payload.omissions) && payload.omissions.rulesWithheld === true)) {
+          let previous: ReturnType<typeof readRulesCache> = null;
+          let cacheReadable = true;
+          try {
+            previous = readRulesCache(stateDir, workspaceId);
+          } catch {
+            cacheReadable = false;
+          }
+          if (cacheReadable && !previous) {
+            const refresh = new AbortController();
+            const timeout = setTimeout(() => refresh.abort(), remainingMs());
+            const signal = input.signal ? AbortSignal.any([input.signal, refresh.signal]) : refresh.signal;
+            try {
+              const cache = await fetchRulesCache({ api: input.apiClient, workspaceId, authorizationId: input.creds.authorizationId, previous, signal });
+              await withSessionLock('native-rules', () => {
+                if (signal.aborted || getCurrentAccountId(brainHome) !== accountId) return;
+                try {
+                  if (writeToken !== ruleCacheWriteToken(stateDir, workspaceId)) return;
+                  if (cache.rulesEtag === rules.rulesEtag && !readRulesCache(stateDir, workspaceId)) {
+                    saveRulesCache(stateDir, cache);
+                  }
+                } catch {
+                  // Ignore corrupt local cache metadata; inline /orient payload remains valid.
+                }
+              }, { baseDir: path.join(brainHome, 'shared'), timeoutMs: 0 });
+            } catch (error) {
+              const failure = classifyOrientFailure(error);
+              if (needsLogin(failure)) await cleanRejectedGrant();
+              else if (failure.status === 403 || failure.status === 404) await cleanDenied();
+            } finally { clearTimeout(timeout); }
+          }
+        }
+        if (projectRoot && accountId && rules?.status === 'ok' && typeof rules.rulesEtag === 'string' && input.creds?.authorizationId &&
+            !(isRecord(payload.omissions) && payload.omissions.rulesWithheld === true)) {
+          matchedRules = await input.renderCurrentRules?.(rules.rulesEtag, input.creds.authorizationId);
+        }
+      }
+      return { payload, native, matchedRules };
     })
   );
   const failures = results.map((result) => result.status === 'rejected' ? classifyOrientFailure(result.reason) : null);
@@ -622,28 +808,25 @@ export async function fetchSessionStartOrientation(input: {
   }
   const prefix = header.join('\n');
   const separator = '\n\n---\n\n';
-  const perWorkspaceBudget = Math.floor((ORIENT_CONTEXT_MAX_CHARS - prefix.length - 1
+  const perWorkspaceBudget = Math.floor(((input.maxContextBytes ?? INIT_ORIENT_CONTEXT_MAX_CHARS) - Buffer.byteLength(prefix) - 1
     - separator.length * (visibleResults.length - 1)) / visibleResults.length);
-  const contexts = visibleResults.map((result, index) => clipContext(
-    result.status === 'fulfilled' ? result.value
-      : `Workspace ${workspaceIds[index]}: orientation unavailable (${failures[index]?.kind ?? 'network'}). Call brain_workspace_overview with this workspaceId before dependent work.`,
-    perWorkspaceBudget,
-  ));
+  const contexts = visibleResults.map((result, index) => {
+    if (result.status === 'rejected') return clipOrientBytes(
+      `Workspace ${workspaceIds[index]}: orientation unavailable (${failures[index]?.kind ?? 'network'}). Call brain_workspace_overview with this workspaceId before dependent work.`,
+      perWorkspaceBudget,
+    );
+    if ('paused' in result.value) return clipOrientBytes(result.value.paused!, perWorkspaceBudget);
+    const { matchedRules, native, payload } = result.value;
+    const orientationBytes = perWorkspaceBudget - (matchedRules ? Buffer.byteLength(matchedRules) + 2 : 0);
+    const context = formatOrientDetails(payload, workspaceIds[index], orientationBytes, native);
+    return clipOrientBytes(matchedRules ? `${matchedRules}\n\n${context}` : context, perWorkspaceBudget);
+  });
   // Complete orientation responses are never cached: Rules and status must be fresh.
   return `${prefix}\n${contexts.join(separator)}`;
 }
 
-export async function safeSessionStartOrientation(input: {
+export async function safeSessionStartOrientation(input: Omit<Parameters<typeof fetchSessionStartOrientation>[0], 'apiClient'> & {
   apiClient?: ApiClient;
-  creds: StoredCredentials | null;
-  signal?: AbortSignal;
-  deadlineAt?: number;
-  extendDeadline?: (deadlineAt: number) => number;
-  baseDir?: string;
-  cwd?: string;
-  workspaceRoots?: string[];
-  /** Shown in sign-in prompts; defaults to `brainmcp login`. */
-  loginCommand?: string;
 }): Promise<string> {
   if (!input.apiClient) {
     return input.creds?.authType === 'oauth'
@@ -652,17 +835,7 @@ export async function safeSessionStartOrientation(input: {
   }
   const startedAt = Date.now();
   try {
-    return await fetchSessionStartOrientation(input as {
-      apiClient: ApiClient;
-      creds: StoredCredentials | null;
-      signal?: AbortSignal;
-      deadlineAt?: number;
-      extendDeadline?: (deadlineAt: number) => number;
-      baseDir?: string;
-      cwd?: string;
-      workspaceRoots?: string[];
-      loginCommand?: string;
-    });
+    return await fetchSessionStartOrientation({ ...input, apiClient: input.apiClient });
   } catch (error) {
     // Keep the classified cause: a bare "request failed" log hid a dead grant
     // behind a "temporarily unavailable" message for weeks. `elapsedMs` tells

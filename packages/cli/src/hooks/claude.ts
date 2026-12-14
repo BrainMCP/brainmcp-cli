@@ -55,10 +55,10 @@ export function emitClaudeOutput(event: HookEvent, additionalContext?: string): 
     return {};
   }
 
-  if (event.event === 'SessionStart' && additionalContext) {
+  if (['SessionStart', 'UserPromptSubmit', 'PreToolUse'].includes(event.event) && additionalContext) {
     return {
       hookSpecificOutput: {
-        hookEventName: 'SessionStart',
+        hookEventName: event.event,
         additionalContext,
       },
     };

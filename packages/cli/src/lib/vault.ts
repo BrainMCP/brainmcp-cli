@@ -1,3 +1,4 @@
+import { brainmcpCommand } from './cli-command.js';
 import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 
@@ -27,7 +28,7 @@ export const WINDOWS_OPEN_VAULT =
 export const WINDOWS_VAULT_UNAVAILABLE_EXIT = 3;
 export const WINDOWS_VAULT_UNAVAILABLE_MESSAGE =
   'Windows PowerShell cannot load the Windows credential vault (no Credential Locker, or Constrained Language Mode). ' +
-  'Run `brainmcp login --allow-file-credentials` to use the owner-only file store instead.';
+  `Run \`${brainmcpCommand('login --allow-file-credentials')}\` to use the owner-only file store instead.`;
 /** The most stderr a failed Windows store keeps: enough for the HRESULT line it prints. */
 const WINDOWS_STDERR_LIMIT = 1024;
 

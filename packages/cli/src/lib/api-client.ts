@@ -1,3 +1,4 @@
+import { brainmcpCommand } from './cli-command.js';
 import { randomUUID } from 'node:crypto';
 import { BRAIN_API_ORIGIN, BRAIN_OAUTH_ISSUER } from '@brainmcp/agent-config';
 import type { CredentialStore, StoredCredentials } from './credentials.js';
@@ -15,7 +16,7 @@ export class CompanionReauthRequiredError extends Error {
   readonly code = 'reauth_required';
 
   constructor() {
-    super('BrainMCP CLI sign-in expired or was revoked. Run `brainmcp login` to sign in again.');
+    super(`BrainMCP CLI sign-in expired or was revoked. Run \`${brainmcpCommand('login')}\` to sign in again.`);
     this.name = 'CompanionReauthRequiredError';
   }
 }
@@ -38,6 +39,8 @@ export interface ApiRequestOptions {
   skipAuth?: boolean;
   signal?: AbortSignal;
   expectedAuthorizationId?: string;
+  /** Return null for a matching conditional GET. */
+  allowNotModified?: boolean;
   beforeSend?: () => boolean;
 }
 
@@ -220,6 +223,8 @@ export class ApiClient {
         res = await execute(token);
       }
     }
+
+    if (res.status === 304 && options.allowNotModified) return null as T;
 
     if (!res.ok) {
       // Response bodies can echo credentials or captured content. Keep them out

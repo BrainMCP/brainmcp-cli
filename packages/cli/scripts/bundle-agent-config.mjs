@@ -10,6 +10,20 @@ const distDir = path.resolve(packageRoot, 'dist');
 // rewrites the emitted bare specifiers to the bundled canonical modules.
 const workspaceModules = [
   {
+    specifier: '@brainmcp/types/rule-triggers',
+    sourcePath: path.resolve(packageRoot, '../types/src/rule-triggers.ts'),
+    stubPath: './types/rule-triggers-stub.js',
+    outputName: 'rule-triggers.js',
+    stubEmits: ['rule-triggers-stub.js', 'rule-triggers-stub.js.map', 'rule-triggers-stub.d.ts'],
+  },
+  {
+    specifier: '@brainmcp/types/rule-delivery',
+    sourcePath: path.resolve(packageRoot, '../types/src/rule-delivery.ts'),
+    stubPath: './types/rule-delivery-stub.js',
+    outputName: 'rule-delivery.js',
+    stubEmits: ['rule-delivery-stub.js', 'rule-delivery-stub.js.map', 'rule-delivery-stub.d.ts'],
+  },
+  {
     specifier: '@brainmcp/agent-config',
     sourcePath: path.resolve(packageRoot, '../agent-config/src/index.ts'),
     stubPath: './types/agent-config-stub.js',

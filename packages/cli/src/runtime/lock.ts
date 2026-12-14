@@ -86,7 +86,7 @@ export async function acquireSessionLock(
     }
 
     // Check if timeout reached
-    if (now - startTime > timeoutMs) {
+    if (now - startTime >= timeoutMs) {
       throw new SessionLockTimeoutError(sessionId, now - startTime);
     }
 

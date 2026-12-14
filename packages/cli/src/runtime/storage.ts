@@ -9,16 +9,15 @@ export const SERVICE_ACCOUNT_ID = 'service';
 export const ACCOUNTS_DIR_NAME = 'accounts';
 export const CURRENT_ACCOUNT_FILENAME = 'current.json';
 
+// Locks protect the original paths until their holders release them.
 const LEGACY_STATE_NAMES = [
   'preferences.json',
   'credentials.json',
-  'credentials.lock',
   'credentials.backend.json',
   'capture-status.json',
   'queue',
   'sessions',
   'cache',
-  'locks',
   'logs',
 ] as const;
 
@@ -224,6 +223,8 @@ export function writeAtomic0600(filePath: string, content: string): void {
   }
 }
 
+export class InvalidStoredJsonError extends Error {}
+
 export function readSafeJson<T>(filePath: string, validator?: (data: unknown) => T): T | null {
   const resolved = path.resolve(filePath);
   const stat = fs.lstatSync(resolved, { throwIfNoEntry: false });
@@ -254,7 +255,7 @@ export function readSafeJson<T>(filePath: string, validator?: (data: unknown) =>
     }
     return parsed as T;
   } catch (err) {
-    throw new Error(`Corrupt or invalid JSON in ${resolved}: ${err instanceof Error ? err.message : String(err)}`);
+    throw new InvalidStoredJsonError(`Corrupt or invalid JSON in ${resolved}: ${err instanceof Error ? err.message : String(err)}`);
   }
 }
 

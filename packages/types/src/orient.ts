@@ -3,6 +3,7 @@
  * GET /api/workspaces/:workspaceId/orient
  */
 
+import type { RuleDeliveryFields, RulePacketItem } from './rule-delivery';
 import type { ResponseCapContract } from './response-cap';
 
 export const ORIENT_CONTRACT_VERSION = '2026-10-04.orient-v2';
@@ -22,6 +23,7 @@ export interface OrientRequest {
   workingSetTopK?: number;
   workingSetBudgetChars?: number;
   maxResponseBytes?: number;
+  rulesFormat?: 'legacy' | 'v2';
 }
 
 export interface OrientOmissions {
@@ -36,6 +38,7 @@ export interface OrientOmissions {
    * were withheld; `status` stays `ok`).
    */
   rules?: string;
+  rulesWithheld?: true;
 }
 
 /** Unprocessed dashboard imports inside the warning window before retention deletes them. */
@@ -58,7 +61,7 @@ export interface OrientResponse {
     scopes: string[];
   };
   rules: {
-    items: Array<{ id: string; body: string; scope: 'workspace' | 'global' }>;
+    items: RulePacketItem[];
     budgetChars: number;
     candidateChars: number;
     totalChars: number;
@@ -69,7 +72,8 @@ export interface OrientResponse {
     omittedRuleCount?: number;
     /**
      * Continues `omittedRules`: read `resourceUri` over MCP, or pass `cursor` to
-     * GET /api/workspaces/{workspaceId}/rules/omitted. Null when the list is complete.
+     * the matching omitted, always-on index or bundle route. If the response
+     * cap cut the preview, recovery restarts at the beginning. Null when complete.
      */
     omittedRulesNextCall?: { cursor: string; reason: string; resourceUri: string } | null;
     /**
@@ -78,7 +82,7 @@ export interface OrientResponse {
      * always send it; optional for older servers.
      */
     status?: 'ok' | 'unavailable';
-  };
+  } & RuleDeliveryFields;
   modelingGuidelines: string;
   counts: {
     cores: number;

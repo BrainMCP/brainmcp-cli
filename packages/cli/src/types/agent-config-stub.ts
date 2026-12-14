@@ -52,7 +52,7 @@ export const BRAINMCP_GLOBAL_CLIENTS = [
   'copilot',
   'antigravity',
 ] as const satisfies readonly McpClientProfileId[];
-export const GUIDANCE_VERSION = '2026.11.19';
+export const GUIDANCE_VERSION = '2026.12.11';
 export const ANSWER_GROUNDING_GUIDANCE = '';
 export const ANSWER_GROUNDING_BRIEF_GUIDANCE = '';
 export const WORKSPACE_INFERENCE_GUIDANCE = '';

@@ -1,3 +1,4 @@
+import { evaluateLocalRuleMatch } from './rule-matcher.js';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -45,10 +46,13 @@ import {
   isUserPromptEvent,
   loginOrientationMessage,
   safeSessionStartOrientation,
+  PLUGIN_ORIENT_CONTEXT_MAX_CHARS,
+  INIT_ORIENT_CONTEXT_MAX_CHARS,
   SESSION_START_MAX_TIMEOUT_MS,
   SESSION_START_TIMEOUT_MS,
 } from './orient.js';
 import {
+  pluginGuidanceAlreadyLoaded,
   pluginGuidanceOnlyContext,
   pluginSessionStartContext,
   type CursorSurface,
@@ -608,7 +612,7 @@ export async function dispatchHookEvent(
      * passes `startBackgroundCaptureFlush`). Without it, hooks only queue.
      */
     startBackgroundFlush?: (options: { baseDir?: string }) => Promise<boolean>;
-    /** Sign-in command shown when companion orientation needs a login; defaults to `brainmcp login`. */
+    /** Sign-in command shown when companion orientation needs a login; defaults to `DEFAULT_COMPANION_LOGIN_COMMAND`. */
     loginCommand?: string;
     /** Where host plugin state is read from; tests point it at a fixture home. */
     pluginLookup?: Pick<HostPluginLookup, 'home' | 'env'>;
@@ -694,12 +698,28 @@ export async function dispatchHookEvent(
     event = { ...event, sessionKey: crypto.createHash('sha256').update(JSON.stringify([
       event.client, event.sessionKey, ledgerRoots?.length ? [...ledgerRoots].sort() : [event.cwd ?? ''],
     ])).digest('hex') };
-    options = { ...options, baseDir: resolveStateDir(options?.baseDir) };
+    const stateDir = resolveStateDir(options?.baseDir);
+    options = { ...options, baseDir: stateDir };
     if (controller.signal.aborted) {
       throw new Error('Hook dispatch timed out');
     }
 
     const prefs = readPreferences(options?.baseDir);
+    const maxPacket = event.fromPlugin && !pluginGuidanceAlreadyLoaded(pluginGuidanceInput(event, guidance))
+      ? PLUGIN_ORIENT_CONTEXT_MAX_CHARS : INIT_ORIENT_CONTEXT_MAX_CHARS;
+    const sessionStart = isSessionStartEvent(event.event);
+    const sessionOrientation = async (apiClient: ApiClient | null, creds: StoredCredentials | null) => {
+      const context = apiClient
+        ? await safeSessionStartOrientation({ apiClient, creds, signal: controller.signal, deadlineAt, extendDeadline,
+            baseDir: credentialOptions?.baseDir, cwd: event.cwd, host: event.client, workspaceRoots: event.workspaceRoots,
+            loginCommand: options?.loginCommand, maxContextBytes: maxPacket,
+            renderCurrentRules: prefs?.ruleMatchingEnabled && event.source === 'compact'
+              ? (etag, authorizationId) => evaluateLocalRuleMatch(event, { stateDir, maxBytes: maxPacket - 900,
+                  confirmedCatalog: { etag, authorizationId } }).catch(() => undefined)
+              : undefined })
+        : loginOrientationMessage(options?.loginCommand);
+      return event.fromPlugin ? pluginContext(event, context, guidance) : context;
+    };
     const roots = event.workspaceRoots?.length ? event.workspaceRoots : event.cwd ? [event.cwd] : [];
     const policies = roots.map(readProjectCaptureRestrictions);
     const projectPolicy = {
@@ -712,6 +732,21 @@ export async function dispatchHookEvent(
     const captureRuntimeEnabled = Boolean(
       captureConsentActive(prefs) && !projectPolicy.captureDisabled
     );
+    // Only the hook that can emit a match may record it as delivered.
+    if (yieldsToPlugin && captureRuntimeEnabled) {
+      return { handled: true, emptyFallback: false, outputPayload: {} };
+    }
+    const matchingContext = prefs?.ruleMatchingEnabled && !sessionStart
+      ? await evaluateLocalRuleMatch(event, { stateDir }).catch(() => undefined)
+      : undefined;
+    // Tool matching never adds a tool or path to the capture ledger. A retry
+    // still follows the existing consented queue path.
+    if (event.event === 'PreToolUse') {
+      if (captureRuntimeEnabled && options.startBackgroundFlush && hasEligibleAutomaticDelivery(options.baseDir)) {
+        await options.startBackgroundFlush({ baseDir: options.baseDir }).catch(() => false);
+      }
+      return { handled: true, emptyFallback: false, outputPayload: hostOutput(event, matchingContext) };
+    }
     // Content needs the complete capture policy: a project opt-out stops prompt
     // text too, so a nudge ledger recorded under it stays content-free and a
     // later re-enable in the same session cannot send what was typed meanwhile.
@@ -720,14 +755,6 @@ export async function dispatchHookEvent(
         prefs?.consent?.includePrompts &&
         !projectPolicy.promptsDisabled
     );
-
-    // With capture on, the plugin's own hook records this event in the session
-    // ledger, content included, so a nudge-ledger hook stands aside. With capture
-    // off the plugin's hook records nothing, and this hook keeps the content-free
-    // counters the write-back nudge reads (no plugin ships the nudge).
-    if (yieldsToPlugin && captureRuntimeEnabled) {
-      return { handled: true, emptyFallback: false, outputPayload: {} };
-    }
 
     // Stop is a hard zero-persistence and zero-egress boundary. StopNudge is a
     // separate, explicitly installed command and only reads bounded local state.
@@ -766,7 +793,7 @@ export async function dispatchHookEvent(
       return {
         handled: true,
         emptyFallback: false,
-        outputPayload: hostOutput(event),
+        outputPayload: hostOutput(event, matchingContext),
       };
     }
 
@@ -774,26 +801,14 @@ export async function dispatchHookEvent(
     // Orientation-only SessionStart must not create a session ledger before
     // capture consent. It may read or refresh the authorization-scoped orient
     // cache, but it stores no session, prompt, tool, path, or summary record.
-    if (isSessionStartEvent(event.event) && !captureRuntimeEnabled && !event.nudgeLedger) {
+    if (sessionStart && !captureRuntimeEnabled && !event.nudgeLedger) {
       const { apiClient, creds } = await withRequestDeadline(timeoutMs, controller.signal, () => loadRuntimeClient(credentialOptions));
-      const additionalContext = apiClient
-        ? await safeSessionStartOrientation({
-            apiClient,
-            creds,
-            signal: controller.signal,
-            deadlineAt,
-            extendDeadline,
-            baseDir: options?.baseDir,
-            cwd: event.cwd,
-            workspaceRoots: event.workspaceRoots,
-            loginCommand: options?.loginCommand,
-          })
-        : loginOrientationMessage(options?.loginCommand);
+      const additionalContext = await sessionOrientation(apiClient, creds);
       if (controller.signal.aborted) throw new Error('Hook dispatch timed out');
       return {
         handled: true,
         emptyFallback: false,
-        outputPayload: hostOutput(event, event.fromPlugin ? pluginContext(event, additionalContext, guidance) : additionalContext),
+        outputPayload: hostOutput(event, additionalContext),
       };
     }
 
@@ -923,24 +938,11 @@ export async function dispatchHookEvent(
       : { apiClient: null, creds: null };
 
     let additionalContext: string | undefined;
-    if (isSessionStartEvent(event.event)) {
-      additionalContext = apiClient
-        ? await safeSessionStartOrientation({
-            apiClient,
-            creds,
-            signal: controller.signal,
-            deadlineAt,
-            extendDeadline,
-            baseDir: options?.baseDir,
-            cwd: event.cwd,
-            workspaceRoots: event.workspaceRoots,
-            loginCommand: options?.loginCommand,
-          })
-        : loginOrientationMessage(options?.loginCommand);
-      if (event.fromPlugin) additionalContext = pluginContext(event, additionalContext, guidance);
+    if (sessionStart) {
+      additionalContext = await sessionOrientation(apiClient, creds);
     } else if (isUserPromptEvent(event.event)) {
       // AHI-D18: never transmit prompt text as an /orient query.
-      additionalContext = undefined;
+      additionalContext = matchingContext;
     }
 
     if (controller.signal.aborted) {

@@ -1,3 +1,6 @@
+import { cleanupNativeRules, listNativeRuleRecords, supportsNativeRules } from '../runtime/rules-sync.js';
+import { bindingWalkStart, readProjectWorkspaceId } from '../runtime/orient.js';
+import { brainmcpCommand } from '../lib/cli-command.js';
 import { createHash } from 'node:crypto';
 import { homedir } from 'node:os';
 import { readdir } from 'node:fs/promises';
@@ -36,7 +39,7 @@ import {
 import { applyChanges, exists, readText, renderDiff, toAbsolute, type FileChange } from '../lib/files.js';
 import { BACKUP_MAX_AGE_MS, BACKUP_MAX_PER_FILE, findLegacyBackups, getBackupsDir } from '../lib/backups.js';
 import { splitTomlSections, tomlStringArray, parseJsonc, removeJsoncPath, removeJsonServer, removeMarkdownBlock, removeTomlBlock, upsertJsoncPath, upsertJsonServer, upsertMarkdownBlock, upsertTomlBlock } from '../lib/managed.js';
-import { checkCredentialHealth, checkRuntimeDrift, checkConsentPreferences, checkQueueStatus, checkCompanionApiTarget } from '../runtime/doctor-checks.js';
+import { checkCredentialHealth, checkNativeRuleSync, checkRuntimeDrift, checkConsentPreferences, checkQueueStatus, checkCompanionApiTarget } from '../runtime/doctor-checks.js';
 import { checkProjectBinding } from './bind.js';
 import { companionWorkspacesUrl } from '../lib/endpoints.js';
 import { getBrainHome } from '../runtime/storage.js';
@@ -386,7 +389,7 @@ function renderSetupNextSteps(
   return [
     '',
     'Next steps:',
-    '1. Sign in at https://dash.brainmcp.ai and create one workspace for this project if you do not already have one (or ask a connected agent to create it). Bind each repository to its workspace with `brainmcp bind --workspace <uuid>`.',
+    `1. Sign in at https://dash.brainmcp.ai and create one workspace for this project if you do not already have one (or ask a connected agent to create it). Bind each repository to its workspace with \`${brainmcpCommand('bind --workspace <uuid>')}\`.`,
     `2. Keep the reserved brain server in exactly one MCP config scope per client (project or user), then restart or reopen ${clientList}.`,
     '3. Log in to brain from every client you plan to use:',
     ...authorizationSteps,
@@ -410,8 +413,20 @@ function renderSetupNextSteps(
 export async function remove(options: CommandOptions): Promise<void> {
   const client = await chooseClient(options);
   const changes = await plannedChanges(options, client, undefined, 'remove');
+  const brainHome = brainHomeFor(options);
+  const binding = readProjectWorkspaceId(options.root);
+  const projectRoot = binding.configPath ? dirname(binding.configPath) : bindingWalkStart(options.root);
+  const nativeHost = supportsNativeRules(client) ? client : undefined;
+  const native = nativeHost && options.scope !== 'user'
+    ? listNativeRuleRecords(brainHome).filter((record) => record.projectRoot === projectRoot && record.host === nativeHost) : [];
+  if (native.length) {
+    const paths = native.flatMap((record) => [record.managedPath, ...(record.scopedFiles ?? []).map((file) => file.managedPath)]);
+    options.output(paths.map((filePath) => `Remove private Rule file ${filePath}`).join('\n'));
+    if (!options.yes && !(await options.confirm?.('Clean these managed project Rule files?') ?? false)) throw new Error('Removal cancelled.');
+    await cleanupNativeRules({ brainHome, projectRoot, host: nativeHost });
+  }
   if (changes.every((change) => change.before === change.after)) {
-    options.output('No BrainMCP-managed configuration found.');
+    if (!native.length) options.output('No BrainMCP-managed configuration found.');
     return;
   }
   await previewAndApply(changes, options);
@@ -715,7 +730,7 @@ export async function doctor(options: CommandOptions): Promise<void> {
       currentGuidance ? `matches bundled guidance ${GUIDANCE_VERSION}` : `outdated or modified; preview repair with ${repairCommand}`,
     ]);
     checks.push(slugBinding
-      ? ['workspace binding', false, `bound to a workspace slug or name, not its UUID, so agents cannot use it; rerun ${repairCommand} with the workspace UUID (\`brainmcp whoami\` lists authorized workspace UUIDs after \`brainmcp login\`, as does brain_workspaces_list in a connected agent)`]
+      ? ['workspace binding', false, `bound to a workspace slug or name, not its UUID, so agents cannot use it; rerun ${repairCommand} with the workspace UUID (\`${brainmcpCommand('whoami')}\` lists authorized workspace UUIDs after \`${brainmcpCommand('login')}\`, as does brain_workspaces_list in a connected agent)`]
       : ['workspace binding', !requestedWorkspace || guidance.includes(`Workspace id: ${requestedWorkspace}`), requestedWorkspace ? 'requested workspace binding' : 'no workspace requested']);
     if ((client === 'vscode' || client === 'copilot') && options.scope === 'user') {
       checks.push([
@@ -898,6 +913,8 @@ export async function doctor(options: CommandOptions): Promise<void> {
   const brainHome = brainHomeFor(options);
   const credCheck = await checkCredentialHealth(brainHome, { probeVault: !options.home });
   checks.push([credCheck.name, credCheck.passed, credCheck.detail, credCheck.repairGuidance]);
+  const nativeCheck = checkNativeRuleSync(brainHome);
+  checks.push([nativeCheck.name, nativeCheck.passed, nativeCheck.detail, nativeCheck.repairGuidance]);
 
   if (plugin && plugin.shipsHooks !== false) {
     checks.push(['hook runtime', true, `the plugin's hooks run its own vendored CLI${plugin.version ? ` ${plugin.version}` : ''}`]);
@@ -1593,7 +1610,7 @@ async function plannedChanges(
     }
   }
 
-  const hookChanges = await plannedHookChanges(options, client, target, hookMode);
+  const hookChanges = await plannedHookChanges(options, client, target, hookMode, mode === 'remove');
   changes.push(...hookChanges);
 
   return changes;
@@ -1624,7 +1641,8 @@ async function plannedHookChanges(
   options: CommandOptions,
   client: ClientId,
   target: ReturnType<typeof resolveTarget>,
-  mode: HookMode
+  mode: HookMode,
+  removeLocalRuleHook = false
 ): Promise<PlannedChange[]> {
   if (!target.supportsHooks || !target.hookPath) return [];
   if (mode !== 'remove' && options.noHooks) return [];
@@ -1633,8 +1651,24 @@ async function plannedHookChanges(
   const hookFilePath = resolveHookFilePath(target.hookPath, { scope: options.scope, home, root: options.root });
   const existingHook = await readText(hookFilePath);
   if (mode === 'remove') {
+    const removals: PlannedChange[] = [];
     const after = removeManagedHooksText(client, existingHook);
-    return after === existingHook ? [] : [{ path: hookFilePath, before: existingHook, after }];
+    if (after !== existingHook) removals.push({ path: hookFilePath, before: existingHook, after });
+    if (removeLocalRuleHook && client === 'claude-code' && options.scope === 'project') {
+      const binding = readProjectWorkspaceId(options.root);
+      const localRoot = binding.configPath ? dirname(binding.configPath) : options.root;
+      const localHookPath = resolveHookFilePath('.claude/settings.local.json', { scope: 'project', home, root: localRoot });
+      if (localHookPath !== hookFilePath) {
+        const existingLocal = await readText(localHookPath);
+        try {
+          const afterLocal = removeManagedHooksText(client, existingLocal);
+          if (afterLocal !== existingLocal) removals.push({ path: localHookPath, before: existingLocal, after: afterLocal });
+        } catch {
+          // Ignore unrelated malformed settings.local.json so removing Claude Code config is not blocked.
+        }
+      }
+    }
+    return removals;
   }
 
   const bundle = loadPackagedRuntimeBundle();
@@ -1854,6 +1888,9 @@ function upsertGuidance(
   scope: Scope,
   workspace: string | undefined
 ): string {
+  if (existing?.startsWith('<!-- brainmcp:managed:rules:start -->')) {
+    throw new CliConfigurationError('This instruction file contains synced Rules. Run brainmcp rules clean in the project before initializing guidance.');
+  }
   const preamble = guidancePreamble(client, scope);
   // A guidance refresh must not silently unbind a project. Explicit --workspace
   // still replaces the old binding. Validate markers before trusting their text.

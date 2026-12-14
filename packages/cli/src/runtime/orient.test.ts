@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { resolveStateDir } from './storage.js';
 import {
+  INIT_ORIENT_CONTEXT_MAX_CHARS,
   ORIENT_CONTEXT_MAX_CHARS,
   formatOrientAdditionalContext,
   isSessionStartEvent,
@@ -43,6 +44,29 @@ describe('parent context in companion orientation', () => {
     counts: { cores: 2, neurons: 5, skills: 1 }, howToRead: 'Open parent items with brain_node_read and sourceWorkspaceId.', fix: null, ...overrides,
   });
 
+  it('identifies the Rule scopes in precedence order and recovers locally clipped parents', () => {
+    const bundle = `brain://workspace/${workspaceId}/rules/bundle/start-markdown`;
+    const rules = { rulesFormat: 'v2', bundleNextCall: { resourceUri: bundle },
+      items: [{ scope: 'global', body: 'Use UTC.' }, { scope: 'workspace', body: 'Use local time.' }] };
+    const context = formatOrientAdditionalContext({ workspace, rules });
+    assert.match(context, /Account Rule: Use UTC\./);
+    assert.match(context, /Workspace Rule: Use local time\./);
+    const clipped = formatOrientAdditionalContext({ workspace, rules,
+      parentContext: parentContext({ rules: [{ id: 'p', body: 'x'.repeat(5_000) }] }) });
+    assert.match(clipped, /recover omitted content through brain_workspace_overview/);
+    assert.ok(clipped.includes(bundle));
+  });
+
+  it('requires recovery before displaying a Rule whose trigger conditions were deferred', () => {
+    const bundle = `brain://workspace/${workspaceId}/rules/bundle/start-markdown`;
+    const context = formatOrientAdditionalContext({ workspace, rules: { rulesFormat: 'v2',
+      bundleNextCall: { resourceUri: bundle },
+      items: [{ directive: 'Only apply when a trigger matches.', directiveSource: 'authored', triggersDeferred: true }],
+    } });
+    assert.ok(context.includes(`Read ${bundle}`));
+    assert.doesNotMatch(context, /Only apply when a trigger matches/);
+  });
+
   it('summarizes an available parent and its Rules next to the local Rules', () => {
     const context = formatOrientAdditionalContext({ workspace, rules: { items: [{ body: 'Orient first.' }] }, parentContext: parentContext() });
     assert.match(context, /Rule: Orient first\./);
@@ -53,11 +77,11 @@ describe('parent context in companion orientation', () => {
     assert.doesNotMatch(context, /acknowledg|strict|mandatory/i);
   });
 
-  it('shares the Rule body bound with local Rules and says when parent Rules are cut', () => {
+  it('delivers every short local and parent Rule that fits and discloses malformed parent Rules', () => {
     const local = ['one', 'two', 'three', 'four'].map((word) => ({ body: `Local ${word}.` }));
     const context = formatOrientAdditionalContext({ workspace, rules: { items: local }, parentContext: parentContext() });
-    assert.match(context, /Rules or other context are incomplete/);
-    assert.equal(context.match(/^Parent Rule: /gm)?.length, 1);
+    assert.doesNotMatch(context, /Rules or other context are incomplete/);
+    assert.equal(context.match(/^Parent Rule: /gm)?.length, 2);
     assert.match(context, /2 parent Rules apply/);
     const malformed = formatOrientAdditionalContext({ workspace, rules: { items: [] },
       parentContext: parentContext({ rules: [{ id: 'r1', body: 'Valid parent rule.' }, { id: 'r2', body: 7 }] }) });
@@ -116,7 +140,7 @@ describe('parent context in companion orientation', () => {
     const context = await fetchSessionStartOrientation({ creds, apiClient: { request: async (path: string) => {
       requests.push(path); throw failure(403, 'workspace_inheritance_paid_plan_required');
     } } as any });
-    assert.deepEqual(requests, [`/api/workspaces/${workspaceId}/orient`]);
+    assert.deepEqual(requests, [`/api/workspaces/${workspaceId}/orient?rulesFormat=v2`]);
     assert.match(context, /agent access is paused/);
     assert.match(context, /No workspace or parent knowledge was loaded/);
     assert.match(context, /Do not retry through another tool/);
@@ -221,7 +245,7 @@ describe('SessionStart orientation (AHI-D18)', () => {
         return requestPath === '/api/mcp/workspaces' ? listing : { workspace: { id: otherId, name: 'Project B' } };
       } } as any,
     });
-    assert.deepEqual(requests, ['/api/mcp/workspaces', `/api/workspaces/${otherId}/orient`]);
+    assert.deepEqual(requests, ['/api/mcp/workspaces', `/api/workspaces/${otherId}/orient?rulesFormat=v2`]);
     assert.match(context, /Project B/);
   });
 
@@ -266,14 +290,14 @@ describe('SessionStart orientation (AHI-D18)', () => {
   it('keeps workspace details, drops the write-back reminder and identifies incomplete Rule excerpts under the packet cap', () => {
     const context = formatOrientAdditionalContext({
       workspace,
-      rules: { items: [{ body: 'a'.repeat(600) }, { body: 'Complete short rule.' }] },
+      rules: { items: [{ body: 'a'.repeat(6_000) }, { body: 'Complete short rule.' }] },
       authorization: { scopes: ['graph:read', 'changes:write'] },
       writeBackHint: 'b'.repeat(10_000),
     });
     assert.ok(context.length <= ORIENT_CONTEXT_MAX_CHARS);
     assertWorkspacePacket(context);
     assert.match(context, /call brain_workspace_overview for full Rules/);
-    assert.match(context, /Rule excerpt \(incomplete\): a{400}…/);
+    assert.match(context, /Rule preview \(incomplete\): a{159}…/);
     assert.match(context, /Rule: Complete short rule\./);
     // The always-on guidance already carries write-back; the reminder no longer fills the packet.
     assert.doesNotMatch(context, /b{20}/);
@@ -297,8 +321,6 @@ describe('SessionStart orientation (AHI-D18)', () => {
     }
     for (const extra of [
       { rules: { items: [], truncated: true, omittedRules: ['rule-id'] } },
-      // One more Rule than the packet shows (5).
-      { rules: { items: Array.from({ length: 6 }, () => ({ body: 'Rule.' })) } },
       { rules: { items: [] }, responseCap: { applied: true } },
     ]) {
       assert.match(formatOrientAdditionalContext({ workspace, ...extra }), /Rules or other context are incomplete/);
@@ -393,7 +415,7 @@ describe('SessionStart orientation (AHI-D18)', () => {
     });
     assert.ok(context.length <= ORIENT_CONTEXT_MAX_CHARS);
     assert.doesNotMatch(context, /Active ref/);
-    assert.match(context, /Rule excerpt \(incomplete\): a{399}…/);
+    assert.match(context, /Rule: a{399}😀 remainder/);
     assert.ok(context.isWellFormed());
     assert.ok(context.includes(workspaceId));
   });
@@ -447,7 +469,7 @@ describe('SessionStart orientation (AHI-D18)', () => {
         return { workspace: { id, name: 'x'.repeat(10_000) } };
       } } as any,
     });
-    assert.ok(context.length <= ORIENT_CONTEXT_MAX_CHARS, `packet has ${context.length} characters`);
+    assert.ok(Buffer.byteLength(context) <= INIT_ORIENT_CONTEXT_MAX_CHARS, `packet has ${context.length} characters`);
     assertWorkspacePacket(context);
     assert.match(context, /Companion orientation has no resolved workspace/);
     assert.match(context, /2 additional workspace results omitted/);
@@ -493,7 +515,7 @@ describe('SessionStart orientation (AHI-D18)', () => {
       },
       cwd: nested,
     });
-    assert.deepEqual(requests, [`/api/workspaces/${projectWorkspace}/orient`]);
+    assert.deepEqual(requests, [`/api/workspaces/${projectWorkspace}/orient?rulesFormat=v2`]);
     assert.match(context, /Project workspace/);
     fs.rmSync(tempDir, { recursive: true, force: true });
   });
@@ -536,7 +558,7 @@ describe('SessionStart orientation (AHI-D18)', () => {
         creds: { version: 1, authType: 'oauth', accessToken: 't', defaultWorkspaceId: defaultWorkspace, updatedAt: new Date().toISOString() },
         cwd: tempDir,
       });
-      assert.deepEqual(requests, [`/api/workspaces/${defaultWorkspace}/orient`]);
+      assert.deepEqual(requests, [`/api/workspaces/${defaultWorkspace}/orient?rulesFormat=v2`]);
       assert.doesNotMatch(context, /invalid nearest/);
     }
     // A present workspaceId that is not a UUID, or a file that is not a JSON object, stays invalid.
@@ -587,8 +609,9 @@ describe('SessionStart orientation (AHI-D18)', () => {
       assert.deepEqual(failureKinds(baseDir), ['reauth_required']);
     });
 
-    it('makes no remote request once the grant is marked for re-login', async () => {
+    it('makes no remote request once the grant is marked for re-login', async (t) => {
       const context = await fetchSessionStartOrientation({
+        baseDir: tempBaseDir(t),
         creds: { ...oauthCreds, reauthRequired: { reason: 'refresh_rejected', oauthError: 'invalid_grant', detectedAt: new Date().toISOString() } },
         cwd: unboundCwd,
         apiClient: { request: async () => { throw new Error('must not fetch'); } } as any,
@@ -683,7 +706,7 @@ describe('SessionStart orientation (AHI-D18)', () => {
 
       const extended = await run(true);
       assert.match(extended.context, /Workspace [^\n]+: Demo/);
-      assert.deepEqual(extended.calls, ['extend', REFRESH_URL, `https://api.brainmcp.ai/api/workspaces/${workspaceId}/orient`]);
+      assert.deepEqual(extended.calls, ['extend', REFRESH_URL, `https://api.brainmcp.ai/api/workspaces/${workspaceId}/orient?rulesFormat=v2`]);
       assert.equal(extended.requested.length, 1);
       assert.ok(extended.requested[0]! >= SESSION_START_MAX_TIMEOUT_MS, `${extended.requested[0]} ms`);
       const refreshed = readRuntimeLog(baseDir).filter((line) => line.event === 'orient_access_refreshed');
@@ -702,7 +725,7 @@ describe('SessionStart orientation (AHI-D18)', () => {
       });
       assert.match(context, /Demo/);
       assert.deepEqual(requested, []);
-      assert.deepEqual(calls, [`https://api.brainmcp.ai/api/workspaces/${workspaceId}/orient`]);
+      assert.deepEqual(calls, [`https://api.brainmcp.ai/api/workspaces/${workspaceId}/orient?rulesFormat=v2`]);
     });
 
     it('names token-endpoint failures apart from API failures and sends no API request', async (t) => {

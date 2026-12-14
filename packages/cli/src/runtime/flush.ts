@@ -484,6 +484,8 @@ export async function flushCaptureQueue(options: FlushCaptureOptions): Promise<F
     if (!claimed) { result.skipped += 1; continue; }
     // Local bookkeeping after the request. A failure here must not turn the
     // delivery outcome into an error: the lease expires and the item is retried.
+    let handedToNetwork = false as boolean;
+    let consentWithdrawn = false as boolean;
     const finish = async (updates: Parameters<typeof updateQueueItem>[1]): Promise<void> => {
       try {
         await withSessionLock('capture-queue', () => {
@@ -492,7 +494,16 @@ export async function flushCaptureQueue(options: FlushCaptureOptions): Promise<F
           getQueueDir(options.baseDir, true);
           const current = readQueueItem(item.digestId, options.baseDir);
           if (current?.status !== 'sending' || current.deliveryLease?.owner !== owner) return;
-          if (isAutomatic && (updates.status === 'pending' || updates.status === 'failed') && !consentStillMatches(current)) {
+          // A same-account re-login may have moved this in-flight item to the new sign-in. Keep a
+          // delivered outcome (the server accepted it), but never write the replaced sign-in's
+          // failure class, error, attempt count, or backoff onto the moved item.
+          if (updates.status !== 'delivered' && current.authorizationId !== authorizationId) {
+            updates = isAutomatic && !consentStillMatches(current)
+              ? (statusBeforeClaim === 'delivery_unknown'
+                ? { status: 'delivery_unknown' }
+                : { status: 'cancelled', lastError: CONSENT_CHANGED, lastErrorCode: undefined, nextRetryAt: undefined })
+              : { status: handedToNetwork ? 'delivery_unknown' : statusBeforeClaim, nextRetryAt: undefined };
+          } else if (isAutomatic && (updates.status === 'pending' || updates.status === 'failed') && !consentStillMatches(current)) {
             updates = statusBeforeClaim === 'delivery_unknown'
               ? { ...updates, status: 'delivery_unknown' }
               : { ...updates, status: 'cancelled', lastError: CONSENT_CHANGED, lastErrorCode: undefined, nextRetryAt: undefined };
@@ -510,8 +521,6 @@ export async function flushCaptureQueue(options: FlushCaptureOptions): Promise<F
         }, options.baseDir);
       }
     };
-    let handedToNetwork = false as boolean;
-    let consentWithdrawn = false as boolean;
     const response = await postDigest(options.apiClient, claimed, options.signal, () => {
       if (!consentStillMatches(claimed)) {
         consentWithdrawn = true;

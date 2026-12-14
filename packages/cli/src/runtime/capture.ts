@@ -1,3 +1,4 @@
+import { brainmcpCommand } from '../lib/cli-command.js';
 import crypto from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -512,10 +513,10 @@ export const CAPTURE_DISCLOSURE =
   "and the assistant's own replies: for Claude Code and Codex, the closing assistant message of each of the latest 3 turns " +
   '(up to 1,500 characters each, at most 4,000 characters per digest), which can repeat code, file contents, or tool output the assistant quoted. ' +
   'Secret-like strings are scrubbed first. Your prompts are excluded unless you opt in with --include-prompts; raw transcripts, files read from disk, ' +
-  'tool payloads, and environment variables are not uploaded. Disable with `brainmcp capture disable`.';
+  `tool payloads, and environment variables are not uploaded. Disable with \`${brainmcpCommand('capture disable')}\`.`;
 
 /** How to accept the current capture policy after it changed. */
-export const CAPTURE_RECONSENT_COMMAND = 'brainmcp capture enable';
+export const CAPTURE_RECONSENT_COMMAND = brainmcpCommand('capture enable');
 
 /**
  * The re-consent command for these preferences. `capture enable` records a new

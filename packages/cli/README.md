@@ -82,8 +82,7 @@ No API keys or OAuth secrets are written to config files.
 
 ## Guidance included in the current release
 
-Version `0.1.51` bundles guidance `2026.11.19` (unchanged from published `0.1.48` to `0.1.50`) for proposal batches, status and feedback, linked replacements,
-and withdrawal. CLI-managed hosts can rerun `init` after upgrading to refresh their instruction blocks and installed
+Version `0.1.51` bundles guidance `2026.12.11` (updating `2026.11.19` from published `0.1.48` to `0.1.50`) with static digest-processing documentation and objective, user-scoped workspace-rule phrasing. CLI-managed hosts can rerun `init` after upgrading to refresh their instruction blocks and installed
 skills. The matching plugins carry the same guidance. Versions `0.1.47` (published on npm 2026-11-15) and `0.1.46`
 (published 2026-11-13) bundled guidance `2026.11.10`.
 `0.1.45` (published 2026-11-09) keeps guidance `2026.11.02`. `0.1.44` was published on 2026-11-03 with guidance
@@ -978,7 +977,9 @@ Rerun `init` after upgrading, then trust BrainMCP's hooks in Codex once (startup
   MCP tool, no longer add paths to a digest. Codex digests now carry none, because `apply_patch`
   names its files only in the patch text.
 
-`0.1.51` (release candidate, guidance `2026.11.19`, unchanged)
+`0.1.51` (release candidate, guidance `2026.12.11`)
+
+- Guidance `2026.12.11` (building on `2026.12.10`) moves digest-processing protocol details into static tool/skill documentation (removing server-served `instructions.canonical`), points `using-brainmcp/SKILL.md` strictly to its bundled `references/session-workflow.md`, uses objective user-scoped workspace-rule phrasing, and adds `bundleNextCall` preview-recovery instructions for v2 Rule bundles.
 
 - The matching Claude Code, Codex, and Cursor plugin artifacts use version `0.1.51`. The Grok Build plugin, the
   OpenAI directory package and the hooked Cursor plugin stay out of the published plugin tree.
@@ -1115,3 +1116,32 @@ The matching plugins were published on 2026-11-16.
 ## License
 
 MIT. The full license text is in the `LICENSE` file shipped with the package.
+
+
+### Native project Rules
+
+Bind the Git project to a workspace before running `brainmcp rules sync --client claude-code` or
+`brainmcp rules sync --client codex`. Use `--dry-run` to check the target, `rules status` to inspect
+existing syncs, and `rules clean` to remove generated files. Sync defaults to untracked, Git-excluded
+project paths. Use `--commit-friendly` only if you want the generated file left visible to Git.
+Existing project instructions and tracked files are protected.
+Claude Code sync checks the 4 MiB limit for each managed file before writing. If a replacement
+exceeds that limit or the Codex project document limit, sync removes the old managed files for
+that host and project and directs you to host MCP. A dry run leaves the files in place. Local edits
+or Git tracking block cleanup. A delayed access denial cannot remove a newer successful sync.
+When another host has saved a newer catalog, both `rules status` and `doctor` flag older sheets.
+A workspace denial also covers managed files from other hosts under the same account.
+When access is denied, an edited or tracked file stays protected while other unchanged files
+can be removed. Inspect any remaining files with `brainmcp rules status`. Manual cleanup still
+checks the whole selection first. Cleanup prevents pending syncs from restoring removed files,
+including syncs waiting for credentials. Run `brainmcp rules clean`
+before switching a synced Codex project to `init --client codex --scope project` guidance.
+An oversized replacement retires only the affected host's previous files and keeps the newer
+shared catalog. Disabling Rule matching leaves existing project PreToolUse hooks installed so
+separate capture work can still run.
+
+Run `brainmcp rules enable-matching` in a bound Claude Code project to enable local trigger
+matching and install its PreToolUse hook. Claude Code's existing BrainMCP SessionStart and
+UserPromptSubmit hooks supply fresh orientation and prompt-trigger delivery. Matching is
+independent of capture, uses the account cache, and never sends prompts. Run
+`brainmcp rules disable-matching` to stop matching.

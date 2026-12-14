@@ -1,3 +1,4 @@
+import { brainmcpCommand } from '../lib/cli-command.js';
 import crypto from 'node:crypto';
 import { CAPTURE_POLICY_VERSION, type CaptureRetryClass } from '@brainmcp/agent-config';
 import {
@@ -155,7 +156,7 @@ export async function captureEnable(options?: CaptureCommandOptions): Promise<{ 
       exitCode: CLI_EXIT_CODES.AUTH_REQUIRED,
       data: {
         enabled: false,
-        message: 'Capture was not enabled. Sign in with `brainmcp login --capture-digests` and complete browser consent first.',
+        message: `Capture was not enabled. Sign in with \`${brainmcpCommand('login --capture-digests')}\` and complete browser consent first.`,
       },
     };
   }
@@ -165,7 +166,7 @@ export async function captureEnable(options?: CaptureCommandOptions): Promise<{ 
       exitCode: CLI_EXIT_CODES.PERMISSION_DENIED,
       data: {
         enabled: false,
-        message: 'Capture requires the digests:write scope. Re-run `brainmcp login --capture-digests` and approve digest capture in the browser.',
+        message: `Capture requires the digests:write scope. Re-run \`${brainmcpCommand('login --capture-digests')}\` and approve digest capture in the browser.`,
       },
     };
   }
@@ -252,7 +253,7 @@ function undeliveredCapture(failure: CaptureRetryClass | CaptureFailureClass | u
     case 'auth_required':
       return {
         exitCode: CLI_EXIT_CODES.AUTH_REQUIRED,
-        message: 'Manual capture was refused because the companion sign-in expired or was revoked. Run `brainmcp login --capture-digests`.',
+        message: `Manual capture was refused because the companion sign-in expired or was revoked. Run \`${brainmcpCommand('login --capture-digests')}\`.`,
       };
     case 'terminal':
       return {
@@ -268,18 +269,18 @@ function undeliveredCapture(failure: CaptureRetryClass | CaptureFailureClass | u
       // Same retryable code as a transport failure: the next `capture now` resets and resends it.
       return {
         exitCode: CLI_EXIT_CODES.NETWORK_ERROR,
-        message: `Manual capture failed after ${MAX_CAPTURE_ATTEMPTS} delivery attempts (network or server errors). Run \`brainmcp capture now\` again to retry it.`,
+        message: `Manual capture failed after ${MAX_CAPTURE_ATTEMPTS} delivery attempts (network or server errors). Run \`${brainmcpCommand('capture now')}\` again to retry it.`,
       };
     default:
       // Transport failures, timeouts, 429/5xx, and a temporary pending-digest cap.
       return {
         exitCode: CLI_EXIT_CODES.NETWORK_ERROR,
-        message: 'Manual capture queued but was not accepted. Check `brainmcp capture --status` and doctor.',
+        message: `Manual capture queued but was not accepted. Check \`${brainmcpCommand('capture --status')}\` and doctor.`,
       };
   }
 }
 
-const RECORD_NEW_ACTIVITY = 'Record new session activity first, then run `brainmcp capture now`.';
+const RECORD_NEW_ACTIVITY = `Record new session activity first, then run \`${brainmcpCommand('capture now')}\`.`;
 
 /** A slice whose item failed in an earlier run; nothing is resent for it. */
 function refusedEarlier(failure: CaptureFailureClass | undefined): { exitCode: CliExitCode; message: string } {
@@ -287,7 +288,7 @@ function refusedEarlier(failure: CaptureFailureClass | undefined): { exitCode: C
     case 'auth_required':
       return {
         exitCode: CLI_EXIT_CODES.AUTH_REQUIRED,
-        message: `This session slice was refused earlier because the companion sign-in expired or was revoked. Run \`brainmcp login --capture-digests\`. ${RECORD_NEW_ACTIVITY}`,
+        message: `This session slice was refused earlier because the companion sign-in expired or was revoked. Run \`${brainmcpCommand('login --capture-digests')}\`. ${RECORD_NEW_ACTIVITY}`,
       };
     case 'terminal':
       return {
@@ -300,7 +301,7 @@ function refusedEarlier(failure: CaptureFailureClass | undefined): { exitCode: C
       // consent excludes, or a busy queue); a manual one is reset instead.
       return {
         exitCode: CLI_EXIT_CODES.GENERAL_ERROR,
-        message: `The automatic capture of this session slice failed after repeated delivery attempts and could not be requeued: it belongs to another sign-in or to a workspace other than the capture workspace, it was queued before a capture disable (which withdrew it) or carries prompts the current consent excludes, or another BrainMCP process held the queue (retry \`brainmcp capture now\` in a moment). ${RECORD_NEW_ACTIVITY}`,
+        message: `The automatic capture of this session slice failed after repeated delivery attempts and could not be requeued: it belongs to another sign-in or to a workspace other than the capture workspace, it was queued before a capture disable (which withdrew it) or carries prompts the current consent excludes, or another BrainMCP process held the queue (retry \`${brainmcpCommand('capture now')}\` in a moment). ${RECORD_NEW_ACTIVITY}`,
       };
     default:
       return {
@@ -490,7 +491,7 @@ async function settleSlice(run: ManualCaptureRun, item: QueueItemRecord | undefi
       retryEarlier: true,
       message: 'No local delivery record exists for this session slice under the current sign-in. Local retention removes delivered captures ' +
         'at the next session start and undelivered ones after 7 days, `purge-local` removes all of them, and a capture made under another ' +
-        `sign-in does not match. \`brainmcp capture --status\` shows the last delivery. ${RECORD_NEW_ACTIVITY}`,
+        `sign-in does not match. \`${brainmcpCommand('capture --status')}\` shows the last delivery. ${RECORD_NEW_ACTIVITY}`,
     };
   }
   if (item.status === 'delivered') {
@@ -570,7 +571,7 @@ async function settleSlice(run: ManualCaptureRun, item: QueueItemRecord | undefi
       exitCode: CLI_EXIT_CODES.NETWORK_ERROR,
       captured: false,
       retryEarlier: false,
-      message: 'Manual capture is queued, but another BrainMCP process was using the local capture queue. Retry `brainmcp capture now` in a moment.',
+      message: `Manual capture is queued, but another BrainMCP process was using the local capture queue. Retry \`${brainmcpCommand('capture now')}\` in a moment.`,
     };
   }
   if (after?.status === 'failed') {
@@ -588,9 +589,9 @@ async function settleSlice(run: ManualCaptureRun, item: QueueItemRecord | undefi
     captured: false,
     retryEarlier: true,
     message: after?.status === 'sending'
-      ? 'Manual capture is being delivered by another BrainMCP process. Check `brainmcp capture --status` in a moment.'
+      ? `Manual capture is being delivered by another BrainMCP process. Check \`${brainmcpCommand('capture --status')}\` in a moment.`
       : retryAt
-        ? `Manual capture is queued and waiting for its retry window. Run \`brainmcp capture now\` again after ${retryAt}.`
+        ? `Manual capture is queued and waiting for its retry window. Run \`${brainmcpCommand('capture now')}\` again after ${retryAt}.`
         : undeliveredCapture(undefined).message,
   };
 }
@@ -600,7 +601,7 @@ function earlierSummary(earlier: EarlierManualRetry): string {
   const parts = [`${earlier.delivered} delivered`];
   if (earlier.failed) parts.push(`${earlier.failed} failed`);
   if (earlier.stillQueued) parts.push(`${earlier.stillQueued} still queued`);
-  if (earlier.blocked) parts.push(`${earlier.blocked} blocked by folder settings or incomplete folder history (run brainmcp capture now --dry-run for details)`);
+  if (earlier.blocked) parts.push(`${earlier.blocked} blocked by folder settings or incomplete folder history (run ${brainmcpCommand('capture now --dry-run')} for details)`);
   return ` Earlier manual captures for this sign-in: ${parts.join(', ')}.`;
 }
 
@@ -609,11 +610,11 @@ function queueFullMessage(run: ManualCaptureRun, earlier: EarlierManualRetry): s
   const manual = listQueueItems(run.baseDir)
     .filter((item) => item.captureTrigger === 'manual' && ACTIVE_QUEUE_STATUSES.has(item.status));
   if (manual.length === 0) {
-    return 'Local capture queue is full of automatic captures waiting for delivery. Wait for lifecycle-hook retries, or run `brainmcp capture purge-local`, then run `brainmcp capture now` again.';
+    return `Local capture queue is full of automatic captures waiting for delivery. Wait for lifecycle-hook retries, or run \`${brainmcpCommand('capture purge-local')}\`, then run \`${brainmcpCommand('capture now')}\` again.`;
   }
   const otherGrant = manual.filter((item) => !isResendableManualItem(run, item)).length;
   return `Local capture queue is full, so this session slice was not queued. ${manual.length} manual capture(s) are waiting; ` +
-    'background hooks never send manual captures, so only `brainmcp capture now`, `brainmcp capture purge-local`, or the 7-day local retention clears them.' +
+    `background hooks never send manual captures, so only \`${brainmcpCommand('capture now')}\`, \`${brainmcpCommand('capture purge-local')}\`, or the 7-day local retention clears them.` +
     (otherGrant > 0
       ? ` ${otherGrant} of them belong to an earlier sign-in, capture consent, or workspace, which \`capture now\` cannot send.`
       : '') +
@@ -711,7 +712,7 @@ async function captureSessionSlice(
       data: {
         captured: false,
         requestsSent: 0,
-        message: 'Capture is disabled. Run `brainmcp capture enable` after `brainmcp login --capture-digests`.',
+        message: `Capture is disabled. Run \`${brainmcpCommand('capture enable')}\` after \`${brainmcpCommand('login --capture-digests')}\`.`,
       },
     };
   }
@@ -733,7 +734,7 @@ async function captureSessionSlice(
   // until that is refreshed: upgrading this CLI alone changes neither.
   if (!ledger.provenanceTracked && (ledger.prompts?.length || ledger.editedPaths.length || ledger.assistantSummary)) {
     return { exitCode: CLI_EXIT_CODES.PERMISSION_DENIED, data: { captured: false, requestsSent: 0,
-      message: 'Manual capture was not queued: an older brainmcp hook runtime wrote this session\'s ledger without recording which project folders its text came from, so their capture settings cannot be checked. Your hooks keep running that runtime after this CLI is upgraded: run `brainmcp init` again for the host (with the scope you used) if init installed its hooks, or update the BrainMCP plugin if the plugin provides them. Then run this again after new activity in the session.' } };
+      message: `Manual capture was not queued: an older brainmcp hook runtime wrote this session's ledger without recording which project folders its text came from, so their capture settings cannot be checked. Your hooks keep running that runtime after this CLI is upgraded: run \`${brainmcpCommand('init')}\` again for the host (with the scope you used) if init installed its hooks, or update the BrainMCP plugin if the plugin provides them. Then run this again after new activity in the session.` } };
   }
   // The ledger may hold content recorded under other roots (a Grok Build prompt
   // typed in a subfolder); each send rechecks every root the queue item records,
@@ -778,7 +779,7 @@ async function captureSessionSlice(
       data: {
         captured: false,
         requestsSent: 0,
-        message: 'Manual capture was not queued. Sign in with `brainmcp login --capture-digests` first so it can be bound to the current authorization.',
+        message: `Manual capture was not queued. Sign in with \`${brainmcpCommand('login --capture-digests')}\` first so it can be bound to the current authorization.`,
       },
     };
   }
@@ -789,7 +790,7 @@ async function captureSessionSlice(
       data: {
         captured: false,
         requestsSent: 0,
-        message: 'Manual capture was not queued. Sign-in expired or was revoked; run `brainmcp login --capture-digests` again so it can be bound to a current authorization.',
+        message: `Manual capture was not queued. Sign-in expired or was revoked; run \`${brainmcpCommand('login --capture-digests')}\` again so it can be bound to a current authorization.`,
       },
     };
   }
@@ -827,11 +828,29 @@ async function captureSessionSlice(
   const sliceDigestId = (capturedThroughSequence: number) => sessionSliceDigestId({
     sessionKey: ledger.sessionKey, capturedThroughSequence, authorizationId: run.authorizationId, consentRevision: run.consentRevision, workspaceId,
   });
+  // A same-account re-login updates item.authorizationId while preserving its original digestId
+  // (hashed under the earlier authorization). Fall back to the ledger's latest deliveryId when it
+  // matches the current sign-in, consent revision, and workspace.
+  const findExistingSlice = (expectedDigestId: string): { digestId: string; item: QueueItemRecord | undefined } => {
+    const direct = findQueueItem(run.baseDir, expectedDigestId);
+    if (direct) return { digestId: direct.digestId, item: direct };
+    const latestId = ledger.deliveryIds.at(-1);
+    if (latestId && latestId !== expectedDigestId) {
+      const moved = findQueueItem(run.baseDir, latestId);
+      if (moved && moved.authorizationId === run.authorizationId
+        && moved.consentRevision === run.consentRevision && moved.workspaceId === workspaceId) {
+        return { digestId: moved.digestId, item: moved };
+      }
+    }
+    return { digestId: expectedDigestId, item: undefined };
+  };
   const sliceSequence = ledger.lastMeaningfulSequence ?? ledger.eventSequence;
   if (options.dryRun) {
     const hasNewContent = (ledger.lastCapturedSequence ?? 0) < sliceSequence;
-    const digestId = sliceDigestId(hasNewContent ? sliceSequence : ledger.lastCapturedSequence ?? 0);
-    const queued = findQueueItem(run.baseDir, digestId);
+    const expectedDigestId = sliceDigestId(hasNewContent ? sliceSequence : ledger.lastCapturedSequence ?? 0);
+    const { digestId, item: queued } = hasNewContent
+      ? { digestId: expectedDigestId, item: findQueueItem(run.baseDir, expectedDigestId) }
+      : findExistingSlice(expectedDigestId);
     const outcome: SliceOutcome = hasNewContent && !queued
       ? { exitCode: CLI_EXIT_CODES.SUCCESS, captured: false, retryEarlier: true, payload: { ...payload, clientDigestId: digestId }, message: 'Dry run completed.' }
       : await settleSlice(run, queued, true);
@@ -912,15 +931,17 @@ async function captureSessionSlice(
     }
     if (reserved.kind === 'already_captured') {
       // A lifecycle hook reserved this slice between the ledger read and the lock.
-      digestId = sliceDigestId(reserved.capturedThroughSequence);
-      item = findQueueItem(run.baseDir, digestId);
+      const existing = findExistingSlice(sliceDigestId(reserved.capturedThroughSequence));
+      digestId = existing.digestId;
+      item = existing.item;
     } else {
       digestId = reserved.item.digestId;
       item = reserved.item;
     }
   } else {
-    digestId = sliceDigestId(ledger.lastCapturedSequence ?? 0);
-    item = findQueueItem(run.baseDir, digestId);
+    const existing = findExistingSlice(sliceDigestId(ledger.lastCapturedSequence ?? 0));
+    digestId = existing.digestId;
+    item = existing.item;
   }
 
   const requeuedAutomatic = await requeueOnce();

@@ -31,13 +31,15 @@
   "devDependencies": {
     "@brainmcp/agent-config": "file:../agent-config",
     "@brainmcp/api-client": "file:../api-client",
+    "@brainmcp/types": "file:../types",
     "@eslint/js": "^10.0.1",
-    "@types/node": "^22.19.0",
+    "@types/node": "^22.20.8",
     "esbuild": "0.28.2",
-    "eslint": "^10.14.0",
-    "tsx": "^4.23.15",
-    "typescript": "6.0.3",
-    "typescript-eslint": "^8.72.1"
+    "eslint": "^10.17.0",
+    "tsx": "^4.23.16",
+    "@typescript/native": "npm:typescript@7.0.2",
+    "typescript": "npm:@typescript/typescript6@6.0.2",
+    "typescript-eslint": "^8.75.0"
   },
   "engines": {
     "node": ">=22"

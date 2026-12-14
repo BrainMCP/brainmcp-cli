@@ -6,12 +6,14 @@ import os from 'node:os';
 import path from 'node:path';
 import { describe, it, type TestContext } from 'node:test';
 import {
-  buildCompactInstructionBlock, buildLifecycleOrientationReminder, COMPACT_INSTRUCTION_BLOCK_MAX_BYTES, GUIDANCE_VERSION,
+  CAPTURE_POLICY_VERSION, buildCompactInstructionBlock, buildLifecycleOrientationReminder, COMPACT_INSTRUCTION_BLOCK_MAX_BYTES, GUIDANCE_VERSION,
 } from '@brainmcp/agent-config';
 import { ApiClient } from '../lib/api-client.js';
 import { MARKER_END, MARKER_START } from '../lib/config.js';
 import { MemoryCredentialStore, type StoredCredentials } from '../lib/credentials.js';
-import type { HookEvent } from '../lib/cli-contracts.js';
+import { saveRulesCache } from './rules-cache.js';
+import { switchCurrentAccount, writePreferences } from './storage.js';
+import { PREFERENCES_SCHEMA_VERSION, type HookEvent } from '../lib/cli-contracts.js';
 import { dispatchHookEvent, managedHookYieldsToPlugin } from './hook-dispatcher.js';
 import { foreignHookHost, FROM_PLUGIN_ARG, hookRuntimeBudget, hookRuntimeDeadlineMs, pluginLoginCommand } from './index.js';
 import { enableCapture } from './capture.js';
@@ -211,6 +213,33 @@ describe('managed hooks yield to an enabled plugin', () => {
     const config = path.join(home, '.codex', 'config.toml');
     fs.writeFileSync(config, fs.readFileSync(config, 'utf8').replace('trusted_hash = "sha256:session_end"', 'trusted_hash = "sha256:session_end"\nenabled = false'));
     assert.equal(managedHookYieldsToPlugin({ client: 'codex', event: 'SessionEnd', cwd: project }, lookup), false);
+  });
+
+  it('emits matching Rules once in either nudge and plugin order with capture on or off', async (t) => {
+    const { home, project, baseDir } = fixture(t);
+    enableClaudePlugin(home);
+    const stateDir = switchCurrentAccount(baseDir, 'fixture-account');
+    const workspaceId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    fs.writeFileSync(path.join(project, '.brainmcp.json'), JSON.stringify({ workspaceId }));
+    saveRulesCache(stateDir, { version: 1, workspaceId, authorizationId: 'fixture', rulesEtag: 'a'.repeat(64),
+      syncedAt: new Date().toISOString(), items: [{ id: 'ship', scope: 'workspace', revision: 1, priority: 'normal',
+        directive: 'Ship safely.', directiveSource: 'authored', body: 'Ship safely.', bodyComplete: true,
+        updatedAt: new Date().toISOString(), bodyResourceUri: 'brain://fixture', triggers: { keywords: ['ship'] } }] });
+    const options = { baseDir, apiClient: offlineClient(), credentials: null, pluginLookup: { home, env: {} } };
+    for (const captureEnabled of [false, true]) {
+      writePreferences({ version: PREFERENCES_SCHEMA_VERSION, ruleMatchingEnabled: true, enabledWorkspaceId: workspaceId,
+        consent: { captureEnabled, includePrompts: false, policyVersion: CAPTURE_POLICY_VERSION } }, stateDir);
+      for (const first of [true, false]) {
+        const outputs: string[] = [];
+        for (const plugin of [first, !first]) {
+          const result = await dispatchHookEvent({ client: 'claude-code', event: 'UserPromptSubmit', prompt: 'ship',
+            sessionKey: `plugin-${captureEnabled}-${first}`, cwd: project, ...(plugin ? { fromPlugin: true } : { nudgeLedger: true }) }, options);
+          outputs.push(JSON.stringify(result.outputPayload));
+        }
+        assert.equal(outputs.filter(output => output.includes('Ship safely.')).length, 1);
+        if (captureEnabled) assert.match(outputs[first ? 0 : 1]!, /Ship safely/);
+      }
+    }
   });
 
   it('keeps the write-back nudge counting beside the plugin while capture is off, and yields while it is on', async (t) => {
@@ -474,7 +503,8 @@ describe('plugin SessionStart always-on guidance', () => {
         rules: { items: ['r', 's', 't', 'u', 'v', 'x'].map((letter) => ({ body: letter.repeat(5_000) })) },
         authorization: { scopes: ['graph:read'] },
       });
-      assert.equal(ascii.length, ORIENT_CONTEXT_MAX_CHARS);
+      assert.ok(bytes(ascii) <= ORIENT_CONTEXT_MAX_CHARS);
+      assert.match(ascii, /Rule preview \(incomplete\)/);
       const whole = pluginSessionStartContext(ascii, { host: 'codex', roots, lookup });
       assert.equal(whole, `${buildCompactInstructionBlock()}\n\n${ascii}`);
       assert.ok(bytes(whole) <= PLUGIN_SESSION_START_MAX_BYTES, `${bytes(whole)} bytes`);

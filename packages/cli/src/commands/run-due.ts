@@ -1,3 +1,4 @@
+import { brainmcpCommand } from '../lib/cli-command.js';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
@@ -160,7 +161,7 @@ async function resolveRunDueWorkspace(options: RunDueOptions, apiClient: ApiClie
     resolved = resolveOrientWorkspaceId(creds, listing ?? {});
   }
   if (!resolved.workspaceId) {
-    throw new CliConfigurationError('This sign-in reaches several workspaces. Pass --workspace <uuid>, or run `brainmcp bind` in the project.');
+    throw new CliConfigurationError(`This sign-in reaches several workspaces. Pass --workspace <uuid>, or run \`${brainmcpCommand('bind')}\` in the project.`);
   }
   return resolved.workspaceId;
 }
@@ -223,13 +224,8 @@ export function runAgent(input: { agentCommand: string[]; prompt: string; cwd: s
   const usesPlaceholder = input.agentCommand.includes(RUN_DUE_PROMPT_PLACEHOLDER);
   const [command, ...args] = input.agentCommand.map((part) => (part === RUN_DUE_PROMPT_PLACEHOLDER ? input.prompt : part));
   const ownGroup = process.platform !== 'win32';
-  return new Promise((resolve) => {
-    const child = spawn(command!, args, {
-      cwd: input.cwd,
-      detached: ownGroup,
-      env: { ...process.env, [UNATTENDED_RUN_ENV]: '1' },
-      stdio: [usesPlaceholder ? 'ignore' : 'pipe', input.json ? process.stderr : 'inherit', 'inherit'],
-    });
+  return new Promise((resolve, reject) => {
+    let child: ReturnType<typeof spawn>;
     const signalAgent = (signal: NodeJS.Signals) => {
       try {
         if (ownGroup && child.pid) process.kill(-child.pid, signal);
@@ -266,13 +262,29 @@ export function runAgent(input: { agentCommand: string[]; prompt: string; cwd: s
       stop();
     };
     const signals: NodeJS.Signals[] = ['SIGINT', 'SIGTERM', 'SIGHUP'];
-    for (const signal of signals) process.on(signal, cancel);
-    const finish = (outcome: AgentOutcome) => {
+    const cleanup = () => {
       clearTimeout(timer);
       clearTimeout(killTimer);
       for (const signal of signals) process.off(signal, cancel);
+    };
+    const finish = (outcome: AgentOutcome) => {
+      cleanup();
       resolve(interruption ?? outcome);
     };
+    // The agent can signal its parent as soon as it starts.
+    for (const signal of signals) process.on(signal, cancel);
+    try {
+      child = spawn(command!, args, {
+        cwd: input.cwd,
+        detached: ownGroup,
+        env: { ...process.env, [UNATTENDED_RUN_ENV]: '1' },
+        stdio: [usesPlaceholder ? 'ignore' : 'pipe', input.json ? process.stderr : 'inherit', 'inherit'],
+      });
+    } catch (error) {
+      cleanup();
+      reject(error);
+      return;
+    }
     child.once('error', (error) => finish({ kind: 'not_started', message: error.message }));
     // `close` can wait for a helper holding an inherited pipe; the agent itself is done at `exit`.
     child.once('exit', () => { agentExited = true; });
@@ -308,11 +320,11 @@ export async function runDue(options: RunDueOptions): Promise<CliExitCode> {
   });
   const creds = await apiClient.getEffectiveCredentials();
   if (!creds) {
-    throw signInRequired('Not signed in. Run `brainmcp login` once on this machine, so this command can check for due work.');
+    throw signInRequired(`Not signed in. Run \`${brainmcpCommand('login')}\` once on this machine, so this command can check for due work.`);
   }
   if (creds.authType === 'service') {
     // A service key reaches only /v1, which has no due-work read.
-    throw signInRequired('A service key cannot check for due work. Run `brainmcp login` once on this machine.');
+    throw signInRequired(`A service key cannot check for due work. Run \`${brainmcpCommand('login')}\` once on this machine.`);
   }
 
   const workspaceId = await resolveRunDueWorkspace(options, apiClient);

@@ -5,14 +5,15 @@ import path from 'node:path';
 import { afterEach, describe, it } from 'node:test';
 import { ApiClient } from '../lib/api-client.js';
 import { MemoryCredentialStore, VaultCredentialStore, FileCredentialStore } from '../lib/credentials.js';
-import { MemorySecretVault, vaultAccountKey, LEGACY_VAULT_ACCOUNT } from '../lib/vault.js';
+import { MemorySecretVault, vaultAccountKey, LEGACY_VAULT_ACCOUNT, VaultValueTooLargeError } from '../lib/vault.js';
 import { captureNow } from '../commands/capture.js';
+import { commitCompanionCredentials } from '../commands/auth.js';
 import { CLI_EXIT_CODES } from '../lib/cli-contracts.js';
 import { enableCapture } from './capture.js';
 import { enqueueCaptureItem, listQueueItems } from './queue.js';
 import { readCaptureStatus } from './flush.js';
 import { recordSessionEvent } from './session.js';
-import { previewCapturePurge, purgeCaptureLocalState } from './retention.js';
+import { claimThrottledPrune, previewCapturePurge, purgeCaptureLocalState } from './retention.js';
 import {
   activateAccount,
   getAccountStateDir,
@@ -233,5 +234,60 @@ describe('Physical per-account local-state namespaces (AHI-02F, AHI-054)', () =>
     await store.adoptLegacySecret();
     assert.equal((await store.get())?.accessToken, 'legacy-token');
     assert.equal(await vault.getSecret(LEGACY_VAULT_ACCOUNT), null);
+  });
+
+  it('keeps a legacy vault sign-in readable when re-login fails and replaces it on retry', async () => {
+    const home = tempHome();
+    const vault = new MemorySecretVault();
+    const store = new VaultCredentialStore(vault, new FileCredentialStore({ baseDir: home }), home);
+    const previous = { version: 1, authType: 'oauth', userId: 'legacy-account', accessToken: 'old', updatedAt: new Date().toISOString() } as const;
+    await store.set(previous);
+    const input = { home, store, force: true, credentials: { ...previous, accessToken: 'replacement' } };
+    await assert.rejects(commitCompanionCredentials({
+      ...input, resolveTargetStore: async () => { throw new Error('vault unavailable'); },
+    }), /vault unavailable/);
+    assert.equal(getCurrentAccountId(home), previous.userId);
+    assert.deepEqual(await store.get(), previous);
+    assert.equal(await vault.getSecret(LEGACY_VAULT_ACCOUNT), null);
+    assert.deepEqual((await commitCompanionCredentials(input)).replaced, previous);
+    assert.equal((await store.get())?.accessToken, 'replacement');
+  });
+
+  it('adopts a whole legacy credential as a split record if it exceeds the namespaced vault limit', async () => {
+    class SizeLimitedVault extends MemorySecretVault {
+      override async setSecret(value: string, key = LEGACY_VAULT_ACCOUNT): Promise<void> {
+        if (key !== LEGACY_VAULT_ACCOUNT && Buffer.byteLength(value) > 400) throw new VaultValueTooLargeError();
+        await super.setSecret(value, key);
+      }
+    }
+    const home = tempHome();
+    const vault = new SizeLimitedVault();
+    const store = new VaultCredentialStore(vault, new FileCredentialStore({ baseDir: home }), home);
+    const previous = { version: 1, authType: 'oauth', userId: 'legacy-large', accessToken: 'old',
+      workspaces: Array.from({ length: 40 }, (_, i) => `workspace-${i}`), updatedAt: new Date().toISOString() } as const;
+    await store.set(previous);
+    assert.ok(Buffer.byteLength((await vault.getSecret(LEGACY_VAULT_ACCOUNT))!) > 400);
+    await assert.rejects(commitCompanionCredentials({
+      home, store, force: true, credentials: { ...previous, accessToken: 'replacement' },
+      resolveTargetStore: async () => { throw new Error('sign-in interrupted'); },
+    }), /sign-in interrupted/);
+    assert.deepEqual(await store.get(), previous);
+    assert.equal(await vault.getSecret(LEGACY_VAULT_ACCOUNT), null);
+    const markerPath = path.join(getAccountStateDir(home, previous.userId), 'credentials.backend.json');
+    assert.equal(JSON.parse(fs.readFileSync(markerPath, 'utf8')).layout, 'split');
+  });
+
+  it('repairs unreadable regular retention stamps so subsequent hooks stay throttled', () => {
+    const home = tempHome();
+    const stamp = path.join(home, 'retention-last-run.json');
+    writeAtomic0600(stamp, '{');
+    assert.equal(claimThrottledPrune(home, 100), true);
+    assert.equal(claimThrottledPrune(home, 101), false);
+    if (process.platform !== 'win32') {
+      fs.chmodSync(stamp, 0o644);
+      assert.equal(claimThrottledPrune(home, 102), true);
+      assert.equal(claimThrottledPrune(home, 103), false);
+      assert.equal(fs.statSync(stamp).mode & 0o777, 0o600);
+    }
   });
 });

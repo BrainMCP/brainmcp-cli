@@ -1,3 +1,5 @@
+import { cleanupNativeRules } from '../runtime/rules-sync.js';
+import { brainmcpCommand } from '../lib/cli-command.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -138,12 +140,12 @@ export function describeCaptureForBinding(workspaceId: string | undefined, baseD
   }
   if (!prefs?.consent?.captureEnabled) return undefined;
   const captureWorkspace = prefs.enabledWorkspaceId;
-  if (!captureWorkspace) return 'Session capture is on but has no workspace yet (`brainmcp capture enable --workspace <uuid>`).';
+  if (!captureWorkspace) return `Session capture is on but has no workspace yet (\`${brainmcpCommand('capture enable --workspace <uuid>')}\`).`;
   if (!workspaceId) {
     return `Session capture is on: sessions in this unbound project are captured into workspace ${captureWorkspace}, the account capture workspace.`;
   }
   if (workspaceId === captureWorkspace) return `Session capture is on and targets this workspace, so this project's sessions are captured into it.`;
-  return `Session capture targets workspace ${captureWorkspace}, so hooks skip this project. To capture its sessions into ${workspaceId} instead, run \`brainmcp capture enable --workspace ${workspaceId}\` (that moves capture for every project).`;
+  return `Session capture targets workspace ${captureWorkspace}, so hooks skip this project. To capture its sessions into ${workspaceId} instead, run \`${brainmcpCommand(`capture enable --workspace ${workspaceId}`)}\` (that moves capture for every project).`;
 }
 
 /**
@@ -154,12 +156,12 @@ export function describeCaptureForBinding(workspaceId: string | undefined, baseD
 export function checkProjectBinding(startDir: string, baseDir?: string): [string, boolean, string] {
   const binding = readProjectWorkspaceId(startDir);
   if (binding.kind === 'invalid') {
-    return ['project binding', false, `${binding.configPath} has no valid workspaceId, so orientation and capture stop here; run \`brainmcp bind --workspace <uuid>\` or remove the file`];
+    return ['project binding', false, `${binding.configPath} has no valid workspaceId, so orientation and capture stop here; run \`${brainmcpCommand('bind --workspace <uuid>')}\` or remove the file`];
   }
   const capture = describeCaptureForBinding(binding.kind === 'workspace' ? binding.workspaceId : undefined, baseDir);
   const detail = binding.kind === 'workspace'
     ? `bound to workspace ${binding.workspaceId} (${binding.configPath})`
-    : 'not bound (agents orient to the connection default; `brainmcp bind --workspace <uuid>` binds it)';
+    : `not bound (agents orient to the connection default; \`${brainmcpCommand('bind --workspace <uuid>')}\` binds it)`;
   return ['project binding', true, capture ? `${detail}. ${capture}` : detail];
 }
 
@@ -186,8 +188,8 @@ export async function bindProject(options: BindOptions): Promise<number> {
         current.kind === 'workspace'
           ? `This project is bound to workspace ${current.workspaceId} (${current.configPath}).`
           : current.kind === 'invalid'
-            ? `${current.configPath} has no valid workspaceId, so orientation and capture stop for this project. Run \`brainmcp bind --workspace <uuid>\` or remove the file.`
-            : `This project is not bound. Agents orient to the connection's default workspace. Bind it with \`brainmcp bind --workspace <uuid>\` (brain_workspaces_list in a connected agent shows workspace UUIDs).`,
+            ? `${current.configPath} has no valid workspaceId, so orientation and capture stop for this project. Run \`${brainmcpCommand('bind --workspace <uuid>')}\` or remove the file.`
+            : `This project is not bound. Agents orient to the connection's default workspace. Bind it with \`${brainmcpCommand('bind --workspace <uuid>')}\` (brain_workspaces_list in a connected agent shows workspace UUIDs).`,
         capture ?? '',
       ]
     );
@@ -207,7 +209,7 @@ export async function bindProject(options: BindOptions): Promise<number> {
       const inherited = currentWorkspace && current.configPath !== target.filePath ? current.configPath : undefined;
       report({ changed: false, bound: Boolean(inherited), file: existing ? target.filePath : null, inheritedFrom: inherited ?? null },
         [inherited
-          ? `${path.dirname(target.filePath)} has no binding of its own; it inherits workspace ${currentWorkspace} from ${inherited}. Nothing changed. To remove that binding, run \`brainmcp unbind --root ${path.dirname(inherited)}\`.`
+          ? `${path.dirname(target.filePath)} has no binding of its own; it inherits workspace ${currentWorkspace} from ${inherited}. Nothing changed. To remove that binding, run \`${brainmcpCommand(`unbind --root ${path.dirname(inherited)}`)}\`.`
           : 'This project has no workspace binding; nothing changed.']);
       return CLI_EXIT_CODES.SUCCESS;
     }
@@ -241,7 +243,8 @@ export async function bindProject(options: BindOptions): Promise<number> {
     // A declined preview is a general error, as for `init` (README exit codes).
     return CLI_EXIT_CODES.GENERAL_ERROR;
   }
-  await applyChanges([change]);
+  await cleanupNativeRules({ brainHome: options.baseDir, projectRoot: path.dirname(target.filePath),
+    afterCleanup: async () => { await applyChanges([change]); } });
 
   const boundWorkspace = options.unbind ? undefined : String(nextValue!.workspaceId);
   report(

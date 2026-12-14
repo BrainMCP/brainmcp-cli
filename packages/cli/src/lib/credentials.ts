@@ -1,3 +1,4 @@
+import { brainmcpCommand } from './cli-command.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import { withSessionLock } from '../runtime/lock.js';
@@ -18,7 +19,7 @@ import {
 } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { ConsentProvenance } from '@brainmcp/agent-config';
-import { assertNotSymlink, ensureDirectory0700, getBrainHome, getCurrentAccountId, readSafeJson, resolveStateDir, writeAtomic0600 } from '../runtime/storage.js';
+import { assertNotSymlink, ensureDirectory0700, getAccountStateDir, getBrainHome, getCurrentAccountId, readSafeJson, resolveStateDir, sanitizeAccountId, writeAtomic0600 } from '../runtime/storage.js';
 import {
   createPlatformVault,
   UnavailableSecretVault,
@@ -241,7 +242,8 @@ export interface CredentialStore {
   set(credentials: StoredCredentials): Promise<void>;
   clear(): Promise<void>;
   withRefreshLock<T>(action: (current: StoredCredentials | null) => Promise<T>): Promise<T>;
-  adoptLegacySecret?(): Promise<void>;
+  /** Runs the local migration after preparing the destination credential. */
+  adoptLegacySecret?(accountId?: string, migrate?: () => void): Promise<void>;
   /**
    * Retry a vault delete an earlier clear() could not finish (its marker was
    * already gone, so get() reports no sign-in). Resolves true when it removed
@@ -254,7 +256,7 @@ export interface CredentialStore {
 /** The OS vault refused to delete the sign-in; the local marker is gone, so it is no longer used. */
 export class CredentialClearError extends Error {
   constructor() {
-    super('The local sign-in was removed, but the OS credential vault refused to delete its copy (is the keychain or keyring locked?). Unlock it and run `brainmcp logout` again to finish.');
+    super(`The local sign-in was removed, but the OS credential vault refused to delete its copy (is the keychain or keyring locked?). Unlock it and run \`${brainmcpCommand('logout')}\` again to finish.`);
     this.name = 'CredentialClearError';
   }
 }
@@ -274,8 +276,6 @@ export class MemoryCredentialStore implements CredentialStore {
   async clear(): Promise<void> {
     this.creds = null;
   }
-
-  async adoptLegacySecret(): Promise<void> {}
 
   async withRefreshLock<T>(action: (current: StoredCredentials | null) => Promise<T>): Promise<T> {
     while (this.locked) {
@@ -407,8 +407,6 @@ export class FileCredentialStore implements CredentialStore {
       unlinkSync(filePath);
     }
   }
-
-  async adoptLegacySecret(): Promise<void> {}
 
   async withRefreshLock<T>(action: (current: StoredCredentials | null) => Promise<T>): Promise<T> {
     const stateDir = this.credentialPaths().stateDir;
@@ -585,7 +583,7 @@ function readSafeJsonOrNull(path: string): unknown {
 }
 
 const TOO_LARGE_FOR_VAULT =
-  'The credentials are too large for the OS credential vault; nothing was written and the stored sign-in is unchanged. Run `brainmcp login --force --allow-file-credentials` to store them in an owner-only ~/.brainmcp file (0700/0600, no symlinks).';
+  `The credentials are too large for the OS credential vault; nothing was written and the stored sign-in is unchanged. Run \`${brainmcpCommand('login --force --allow-file-credentials')}\` to store them in an owner-only ~/.brainmcp file (0700/0600, no symlinks).`;
 
 export class VaultCredentialStore implements CredentialStore {
   private readonly lockContext = new AsyncLocalStorage<{ key: string; stateDir: string }>();
@@ -693,6 +691,7 @@ export class VaultCredentialStore implements CredentialStore {
           ...(wasSplit ? { metadata: before.metadata ?? undefined, previousMetadata: before.previousMetadata ?? undefined } : {}),
         });
         this.dropPendingDelete();
+        this.dropStaleFileCredentials(marker);
         return;
       }
     }
@@ -715,6 +714,19 @@ export class VaultCredentialStore implements CredentialStore {
       throw error;
     }
     this.dropPendingDelete();
+    this.dropStaleFileCredentials(marker);
+  }
+
+  private dropStaleFileCredentials(marker: string): void {
+    try {
+      const legacyFile = join(dirname(marker), 'credentials.json');
+      if (existsSync(legacyFile)) {
+        assertNotSymlink(legacyFile);
+        unlinkSync(legacyFile);
+      }
+    } catch {
+      // Best-effort cleanup so a prior file fallback cannot shadow the vault grant.
+    }
   }
 
   private dropPendingDelete(): void {
@@ -785,21 +797,60 @@ export class VaultCredentialStore implements CredentialStore {
     return true;
   }
 
-  async adoptLegacySecret(): Promise<void> {
-    const accountId = getCurrentAccountId(this.baseDir ?? getBrainHome());
-    if (!accountId) return;
-    const namespaced = vaultAccountKey(accountId);
-    if (await this.vault.getSecret(namespaced)) return;
-    const legacy = await this.vault.getSecret(LEGACY_VAULT_ACCOUNT);
-    if (!legacy) return;
-    await this.vault.setSecret(legacy, namespaced);
-    await this.vault.deleteSecret(LEGACY_VAULT_ACCOUNT);
-    const marker = this.backendMarkerPath();
-    const current = readVaultMarker(marker);
-    writeVaultMarker(marker, {
-      ...(current.layout ? { layout: current.layout } : {}),
-      metadata: current.metadata ?? undefined,
-      previousMetadata: current.previousMetadata ?? undefined,
+  async adoptLegacySecret(accountId?: string, migrate?: () => void): Promise<void> {
+    await this.withRefreshLock(async (current) => {
+      const home = this.baseDir ?? getBrainHome();
+      const selected = getCurrentAccountId(home);
+      const target = accountId ? sanitizeAccountId(accountId) : selected;
+      if (!target || (selected && selected !== target)) {
+        migrate?.();
+        return;
+      }
+      const sourceMarker = this.backendMarkerPath();
+      const legacy = selected || existsSync(sourceMarker) ? await this.vault.getSecret(LEGACY_VAULT_ACCOUNT) : null;
+      if (!legacy || (!selected && !migrate)) {
+        migrate?.();
+        return;
+      }
+      const namespaced = vaultAccountKey(target);
+      const targetDir = getAccountStateDir(home, target);
+      const targetMarker = join(targetDir, 'credentials.backend.json');
+      const existing = await this.vault.getSecret(namespaced);
+      if (selected && existing) {
+        migrate?.();
+        return;
+      }
+      if (!existing || !existsSync(targetMarker)) {
+        if (existing && existing !== legacy) throw new Error('The OS credential vault already has a different sign-in for this account.');
+        ensureDirectory0700(dirname(targetDir));
+        let useLegacyMarker = true;
+        if (!existing) {
+          try {
+            await this.vault.setSecret(legacy, namespaced);
+          } catch (error) {
+            // A whole legacy record may fit under the shorter key only. Use the regular vault
+            // writer's split layout and marker rollback for the namespaced save.
+            if (!(error instanceof VaultValueTooLargeError) || !current || current.reauthRequired ||
+                existsSync(join(targetDir, 'credentials.json'))) throw error;
+            await this.lockContext.run({ key: namespaced, stateDir: targetDir }, () => this.set(current));
+            useLegacyMarker = false;
+          }
+        }
+        if (useLegacyMarker) {
+          const marker = readVaultMarker(sourceMarker);
+          writeVaultMarker(targetMarker, {
+            layout: marker.layout,
+            metadata: marker.metadata ?? undefined,
+            previousMetadata: marker.previousMetadata ?? undefined,
+          });
+        }
+      }
+      // The old sign-in stays readable until the new marker, secret, and account state are ready.
+      migrate?.();
+      if (!selected) {
+        try { unlinkSync(sourceMarker); } catch { /* The account now reads the namespaced marker. */ }
+      }
+      await this.vault.deleteSecret(LEGACY_VAULT_ACCOUNT).catch(() => undefined);
     });
   }
 
@@ -854,8 +905,9 @@ export class VaultWithFileFallbackStore implements CredentialStore {
     return this.vaultStore.retryPendingClear();
   }
 
-  async adoptLegacySecret(): Promise<void> {
-    if (!this.fileExists()) await this.vaultStore.adoptLegacySecret();
+  async adoptLegacySecret(accountId?: string, migrate?: () => void): Promise<void> {
+    if (this.fileExists()) migrate?.();
+    else await this.vaultStore.adoptLegacySecret(accountId, migrate);
   }
 
   async withRefreshLock<T>(action: (current: StoredCredentials | null) => Promise<T>): Promise<T> {
@@ -932,7 +984,7 @@ export async function createDefaultCredentialStore(
     fileCredentialsAcknowledged(options.baseDir);
   if (!allowFile) {
     throw new Error(
-      'OS credential vault is unavailable. Re-run `brainmcp login --allow-file-credentials` to store tokens in an owner-only ~/.brainmcp file (0700/0600, no symlinks).'
+      `OS credential vault is unavailable. Re-run \`${brainmcpCommand('login --allow-file-credentials')}\` to store tokens in an owner-only ~/.brainmcp file (0700/0600, no symlinks).`
     );
   }
 

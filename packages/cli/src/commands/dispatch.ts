@@ -1,3 +1,4 @@
+import { brainmcpCommand } from '../lib/cli-command.js';
 import { cwd, stdin, stdout } from 'node:process';
 import { createInterface } from 'node:readline/promises';
 import {
@@ -25,6 +26,7 @@ import {
 } from './index.js';
 import { login, logout, whoami } from './auth.js';
 import { bindProject } from './bind.js';
+import { runRulesCommand } from './rules.js';
 import { RUN_DUE_DEFAULT_TIMEOUT_MINUTES, RUN_DUE_MAX_TIMEOUT_MINUTES, RUN_DUE_PROMPT_PLACEHOLDER, runDue } from './run-due.js';
 import { flagChanged } from './flag-changed.js';
 import { runHookRuntimeCli } from '../runtime/index.js';
@@ -59,6 +61,7 @@ Usage:
   brainmcp capture [enable|disable|status|now|purge-local] [--dry-run] [--workspace <uuid>] [--include-prompts] [--yes] [--json]
   brainmcp bind [--workspace <uuid>] [--root <dir>] [--yes] [--json]
   brainmcp unbind [--root <dir>] [--yes] [--json]
+  brainmcp rules sync|status|clean|enable-matching|disable-matching [--client <client>] [--workspace <uuid>] [--dry-run] [--commit-friendly] [--all] [--yes] [--json]
   brainmcp run-due [--workspace <uuid>] [--root <dir>] [--dry-run] [--timeout-minutes <n>] [--json] -- <agent command>
   brainmcp flag-changed [--base <ref>] [--head <ref>] [--stdin] [--commit <sha>] [--dry-run] [--json]
   brainmcp --help | -h
@@ -85,6 +88,8 @@ The leading npx --yes above accepts npm's package download; it does not skip the
 
 export interface ParsedCliArgs {
   command?: string;
+  rulesAction?: 'sync' | 'status' | 'clean' | 'enable-matching' | 'disable-matching';
+  commitFriendly?: boolean;
   client?: ClientId;
   workspace?: string;
   scope?: Scope;
@@ -152,6 +157,10 @@ export function parseCliArgs(args: string[]): ParsedCliArgs {
 
   for (let index = 0; index < rawOptions.length; index += 1) {
     const option = rawOptions[index]!;
+    if (command === 'rules' && index === 0 && (option === 'sync' || option === 'status' || option === 'clean' || option === 'enable-matching' || option === 'disable-matching')) {
+      result.rulesAction = option;
+      continue;
+    }
     if (CAPTURE_ACTIONS.has(option) && command !== 'capture') {
       throw new Error(`Unexpected argument "${option}": positional actions are valid only with \`brainmcp capture\`.`);
     }
@@ -164,6 +173,7 @@ export function parseCliArgs(args: string[]): ParsedCliArgs {
     else if (option === '--disable' || option === 'disable') result.disable = true;
     else if (option === '--status' || option === 'status') result.status = true;
     else if (option === '--dry-run') result.dryRun = true;
+    else if (option === '--commit-friendly' && command === 'rules') result.commitFriendly = true;
     else if (option === '--purge' || option === 'purge-local') result.purge = true;
     else if (option === '--include-prompts') result.includePrompts = true;
     else if (option === '--now' || option === 'now') result.now = true;
@@ -194,16 +204,16 @@ export function parseCliArgs(args: string[]): ParsedCliArgs {
     else throw new Error(`Unknown option: ${option}`);
   }
 
-  if (result.dryRun && command !== 'capture' && command !== 'run-due' && command !== 'flag-changed') {
-    throw new Error('--dry-run is valid only with `capture now`, `run-due`, or `flag-changed`.');
+  if (result.dryRun && command !== 'capture' && command !== 'run-due' && command !== 'flag-changed' && command !== 'rules') {
+    throw new Error('--dry-run is valid only with `capture now`, `run-due`, `flag-changed`, or `rules sync`.');
   }
   if (command !== 'capture' && (result.enable || result.disable || result.status || result.now || result.purge || result.includePrompts)) {
     throw new Error('Capture action flags (--enable, --disable, --status, --now, --purge, --include-prompts) are valid only with `brainmcp capture`.');
   }
-  if (result.json && !['login', 'logout', 'whoami', 'capture', 'bind', 'unbind', 'run-due', 'flag-changed'].includes(command)) {
+  if (result.json && !['login', 'logout', 'whoami', 'capture', 'bind', 'unbind', 'run-due', 'flag-changed', 'rules'].includes(command)) {
     throw new Error(`--json is not supported with \`brainmcp ${command}\`.`);
   }
-  if (result.workspace && !['init', 'doctor', 'print', 'capture', 'bind', 'run-due'].includes(command)) {
+  if (result.workspace && !['init', 'doctor', 'print', 'capture', 'bind', 'run-due', 'rules'].includes(command)) {
     throw new Error(`--workspace is not supported with \`brainmcp ${command}\`.`);
   }
   if (command !== 'login' && (result.captureDigests || result.force || result.allowFileCredentials || result.serviceTokenStdin || result.storeServiceToken)) {
@@ -218,15 +228,26 @@ export function parseCliArgs(args: string[]): ParsedCliArgs {
   if (result.root && ['login', 'logout', 'whoami', 'capture'].includes(command)) {
     throw new Error(`--root is not supported with \`brainmcp ${command}\`.`);
   }
-  if ((result.client || result.scope) && !['init', 'doctor', 'print', 'remove'].includes(command)) {
-    throw new Error('--client and --scope are valid only with `init`, `doctor`, `print`, or `remove`.');
+  if ((result.client || result.scope) && !['init', 'doctor', 'print', 'remove', 'rules'].includes(command)) {
+    throw new Error('--client and --scope are valid only with `init`, `doctor`, `print`, `remove`, or `rules` (`--client` only).');
+  }
+
+  if (command === 'rules') {
+    result.rulesAction ??= 'status';
+    if (((result.workspace || result.dryRun || result.commitFriendly) && result.rulesAction !== 'sync') ||
+        (result.client && result.rulesAction !== 'sync' && result.rulesAction !== 'enable-matching')) {
+      throw new Error('Use --workspace, --client, --dry-run and --commit-friendly with rules sync.');
+    }
+    if (result.scope || (result.all && result.rulesAction !== 'clean')) {
+      throw new Error('Rules sync is project-scoped. Use --all only with rules clean.');
+    }
   }
 
   if (command === 'run-due') {
     const separator = args.indexOf('--');
     if (separator !== -1) result.agentCommand = args.slice(separator + 1);
     if (!result.dryRun && !result.agentCommand?.length) {
-      throw new Error(`Name your agent after \`--\`, for example: brainmcp run-due -- claude -p ${RUN_DUE_PROMPT_PLACEHOLDER} ${CLAUDE_CODE_BRAIN_ALLOWED_TOOLS_FLAG}`);
+      throw new Error(`Name your agent after \`--\`, for example: ${brainmcpCommand('run-due')} -- claude -p ${RUN_DUE_PROMPT_PLACEHOLDER} ${CLAUDE_CODE_BRAIN_ALLOWED_TOOLS_FLAG}`);
     }
   } else if (result.timeoutMinutes !== undefined) {
     throw new Error('--timeout-minutes is valid only with `run-due`.');
@@ -373,8 +394,8 @@ export async function dispatch(rawArgs: string[], context: DispatchContext = {})
     return CLI_EXIT_CODES.USAGE_ERROR;
   }
 
-  if (parsed.all && parsed.command !== 'init') {
-    console.error('--all is currently supported only by init.');
+  if (parsed.all && parsed.command !== 'init' && parsed.command !== 'rules') {
+    console.error('--all is currently supported only by init and rules clean.');
     return CLI_EXIT_CODES.USAGE_ERROR;
   }
 
@@ -519,6 +540,12 @@ export async function dispatch(rawArgs: string[], context: DispatchContext = {})
           baseDir: context.baseDir,
           output,
           confirm: confirmFn,
+        });
+      case 'rules':
+        return await runRulesCommand({
+          action: parsed.rulesAction!, cwd: parsed.root ?? currentRoot, client: parsed.client, workspaceId: parsed.workspace,
+          baseDir: context.baseDir, dryRun: parsed.dryRun, json: parsed.json, yes: parsed.yes, all: parsed.all,
+          commitFriendly: parsed.commitFriendly, apiClient: context.apiClient, store: context.store, output, confirm: confirmFn,
         });
       case 'run-due':
         return await runDue({

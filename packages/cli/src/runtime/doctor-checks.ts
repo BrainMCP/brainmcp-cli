@@ -1,3 +1,5 @@
+import { nativeRuleStatus } from './rules-sync.js';
+import { brainmcpCommand } from '../lib/cli-command.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { validatePreferencesRecord, type PreferencesRecord, type QueueItemRecord } from '../lib/cli-contracts.js';
@@ -16,6 +18,23 @@ export interface DoctorCheckResult {
   passed: boolean;
   detail: string;
   repairGuidance?: string;
+}
+
+export function checkNativeRuleSync(brainHome: string): DoctorCheckResult {
+  const name = 'native project Rules';
+  try {
+    const records = nativeRuleStatus(brainHome);
+    const stale = records.filter((record) => !record.bound || !record.fileCurrent || record.stale);
+    return {
+      name,
+      passed: !stale.length,
+      detail: stale.length ? `${stale.length} project files are stale, edited, visible to Git, missing, or orphaned`
+        : records.length ? `${records.length} synced project files` : 'no synced project files',
+      ...(stale.length ? { repairGuidance: 'Run brainmcp rules status to identify the files and clean up stale project bindings.' } : {}),
+    };
+  } catch {
+    return { name, passed: false, detail: 'the native Rule manifest could not be read' };
+  }
 }
 
 export async function checkCredentialHealth(
@@ -55,7 +74,7 @@ export async function checkCredentialHealth(
                 name: 'credential health',
                 passed: false,
                 detail: `OS vault grant is incomplete: ${read.detail}`,
-                repairGuidance: 'Fix the marker file\'s mode (600) and owner if that is the cause, or run "brainmcp login --force" to sign in again',
+                repairGuidance: `Fix the marker file's mode (600) and owner if that is the cause, or run "${brainmcpCommand('login --force')}" to sign in again`,
               };
             }
             credentials = validateStoredCredentials(read.record);
@@ -65,7 +84,7 @@ export async function checkCredentialHealth(
               name: 'credential health',
               passed: false,
               detail: `OS vault secret is unreadable: ${describeCredentialsError(error)}`,
-              repairGuidance: 'Run "brainmcp login --force" to recreate credentials',
+              repairGuidance: `Run "${brainmcpCommand('login --force')}" to recreate credentials`,
             };
           }
           const health = storedCredentialHealth(credentials, 'OS credential vault');
@@ -86,15 +105,15 @@ export async function checkCredentialHealth(
       name: 'credential health',
       passed: false,
       detail: 'OS vault marker present but no readable grant',
-      repairGuidance: 'Run "brainmcp login --force" to recreate credentials',
+      repairGuidance: `Run "${brainmcpCommand('login --force')}" to recreate credentials`,
     };
   }
 
   return {
     name: 'credential health',
     passed: true,
-    detail: 'no credentials stored (run brainmcp login)',
-    repairGuidance: 'Run "brainmcp login" to connect your agent to BrainMCP',
+    detail: `no credentials stored (run ${brainmcpCommand('login')})`,
+    repairGuidance: `Run "${brainmcpCommand('login')}" to connect your agent to BrainMCP`,
   };
 }
 
@@ -103,7 +122,7 @@ function unreadableMarkerHealth(error: string): DoctorCheckResult {
     name: 'credential health',
     passed: false,
     detail: `credential marker unreadable (mode/owner): ${error}`,
-    repairGuidance: 'Make credentials.backend.json a regular file owned by you with mode 600 (chmod 600), or run "brainmcp login --force" to sign in again',
+    repairGuidance: `Make credentials.backend.json a regular file owned by you with mode 600 (chmod 600), or run "${brainmcpCommand('login --force')}" to sign in again`,
   };
 }
 
@@ -134,7 +153,7 @@ function oauthGrantHealth(raw: StoredCredentials, location: string): DoctorCheck
       name: 'credential health',
       passed: false,
       detail: `${label} was rejected by the server (refresh token invalid or revoked) in ${location}`,
-      repairGuidance: 'Run "brainmcp login" to sign in again',
+      repairGuidance: `Run "${brainmcpCommand('login')}" to sign in again`,
     };
   }
   // A lapsed access token is routine: it refreshes on the next request as long
@@ -146,7 +165,7 @@ function oauthGrantHealth(raw: StoredCredentials, location: string): DoctorCheck
       name: 'credential health',
       passed: false,
       detail: `${label} expired with no refresh token in ${location}`,
-      repairGuidance: 'Run "brainmcp login" to sign in again',
+      repairGuidance: `Run "${brainmcpCommand('login')}" to sign in again`,
     };
   }
   return {
@@ -161,7 +180,7 @@ function readFileCredentialHealth(credPath: string): DoctorCheckResult | null {
   try {
     if (!fs.lstatSync(credPath, { throwIfNoEntry: false })) return null;
     const raw = readCredentialFile(credPath);
-    repairGuidance = 'Run "brainmcp login --force" to reset corrupt credentials';
+    repairGuidance = `Run "${brainmcpCommand('login --force')}" to reset corrupt credentials`;
     return storedCredentialHealth(parseStoredCredentials(raw), 'credentials.json');
   } catch (error) {
     return {
@@ -185,7 +204,7 @@ export function checkRuntimeDrift(expectedVersion: string, baseDir?: string): Do
       detail: installed.some((r) => r.version === shimTarget)
         ? `managed hooks run v${shimTarget}; current CLI is v${expectedVersion}`
         : `managed hooks run v${shimTarget}, which is not installed; current CLI is v${expectedVersion}`,
-      repairGuidance: 'Run "brainmcp init" to update runtime to current version',
+      repairGuidance: `Run "${brainmcpCommand('init')}" to update runtime to current version`,
     };
   }
   if (installed.length === 0) {
@@ -193,7 +212,7 @@ export function checkRuntimeDrift(expectedVersion: string, baseDir?: string): Do
       name: 'runtime bundle',
       passed: true, // Optional until hooks installed
       detail: 'no hook runtime bundle installed in ~/.brainmcp/runtime',
-      repairGuidance: 'Run "brainmcp init" to install current runtime bundle',
+      repairGuidance: `Run "${brainmcpCommand('init')}" to install current runtime bundle`,
     };
   }
 
@@ -211,7 +230,7 @@ export function checkRuntimeDrift(expectedVersion: string, baseDir?: string): Do
     name: 'runtime bundle',
     passed: false,
     detail: `runtime drift detected: installed [${versions}], current CLI is v${expectedVersion}`,
-    repairGuidance: 'Run "brainmcp init" to update runtime to current version',
+    repairGuidance: `Run "${brainmcpCommand('init')}" to update runtime to current version`,
   };
 }
 
@@ -231,7 +250,7 @@ export function checkConsentPreferences(baseDir?: string): DoctorCheckResult {
         name: 'capture consent',
         passed: false,
         detail: 'unreadable preferences file',
-        repairGuidance: 'Delete the current account preferences file under ~/.brainmcp/accounts/ (capture is then off; "brainmcp capture enable" turns it on)',
+        repairGuidance: `Delete the current account preferences file under ~/.brainmcp/accounts/ (capture is then off; "${brainmcpCommand('capture enable')}" turns it on)`,
       };
     }
 
@@ -242,7 +261,7 @@ export function checkConsentPreferences(baseDir?: string): DoctorCheckResult {
         name: 'capture consent',
         passed: false,
         detail: `capture paused: consent was given to capture policy ${prefs.consent.policyVersion}, but what capture uploads changed in policy ${CAPTURE_POLICY_VERSION}; nothing is recorded or sent until you accept it with "${captureReconsentCommand(prefs)}"${prefs.consent.includePrompts ? ' (--include-prompts keeps your prompt opt-in; without it prompts are no longer captured)' : ''}`,
-        repairGuidance: `Run "${captureReconsentCommand(prefs)}" to review and accept the current capture policy (or "brainmcp capture disable" to turn capture off)`,
+        repairGuidance: `Run "${captureReconsentCommand(prefs)}" to review and accept the current capture policy (or "${brainmcpCommand('capture disable')}" to turn capture off)`,
       };
     }
     return {
@@ -255,7 +274,7 @@ export function checkConsentPreferences(baseDir?: string): DoctorCheckResult {
       name: 'capture consent',
       passed: false,
       detail: `corrupt preferences: ${err instanceof Error ? err.message : String(err)}`,
-      repairGuidance: 'Delete the current account preferences file under ~/.brainmcp/accounts/ (capture is then off; "brainmcp capture enable" turns it on)',
+      repairGuidance: `Delete the current account preferences file under ~/.brainmcp/accounts/ (capture is then off; "${brainmcpCommand('capture enable')}" turns it on)`,
     };
   }
 }
@@ -303,11 +322,11 @@ const CAPTURE_QUEUE_CAUSES: Record<CaptureQueueCause, { label: string; fix: stri
   },
   auth_required: {
     label: 'sign-in expired or was revoked',
-    fix: 'run "brainmcp login --capture-digests"',
+    fix: `run "${brainmcpCommand('login --capture-digests')}"`,
   },
   terminal: {
     label: 'permission or scope denied',
-    fix: 'check the grant has digests:write and reaches the capture workspace ("brainmcp whoami")',
+    fix: `check the grant has digests:write and reaches the capture workspace ("${brainmcpCommand('whoami')}")`,
   },
   non_retryable: {
     label: 'refused by the server',
@@ -315,7 +334,7 @@ const CAPTURE_QUEUE_CAUSES: Record<CaptureQueueCause, { label: string; fix: stri
   },
   retry_exhausted: {
     label: 'retries ran out (network or server errors)',
-    fix: 'run "brainmcp capture now" (from any project) to requeue the ones from the current sign-in and capture workspace, including ones queued before a capture re-consent (one that carries prompts needs a consent that includes prompts) but never ones queued before a capture disable, which withdrew them; the server ignores a digest it already holds',
+    fix: `run "${brainmcpCommand('capture now')}" (from any project) to requeue the ones from the current sign-in and capture workspace, including ones queued before a capture re-consent (one that carries prompts needs a consent that includes prompts) but never ones queued before a capture disable, which withdrew them; the server ignores a digest it already holds`,
   },
   delivery_unknown: {
     label: 'delivery outcome unknown',
@@ -388,7 +407,7 @@ export function checkQueueStatus(baseDir?: string): DoctorCheckResult {
       // Never `capture purge-local`: it deletes the pending items too.
       repairGuidance: failed.length > 0
         ? counts.has('retry_exhausted')
-          ? `Run "brainmcp capture now" (from any project) to requeue items that ran out of retries${exhaustedNotes.length ? ` (${exhaustedNotes.join('; ')})` : ''}; fix any other cause listed above`
+          ? `Run "${brainmcpCommand('capture now')}" (from any project) to requeue items that ran out of retries${exhaustedNotes.length ? ` (${exhaustedNotes.join('; ')})` : ''}; fix any other cause listed above`
           : 'Fix the causes listed above; local retention removes failed items after 7 days'
         : hasFailed ? `Have an agent process the workspace's pending digests; ${CAPTURE_QUEUE_CAUSES.digest_cap.label} clears then` : undefined,
     };

@@ -91,6 +91,7 @@ export interface PreferencesRecord {
   };
   enabledWorkspaceId?: string;
   nudgeEnabled?: boolean;
+  ruleMatchingEnabled?: boolean;
 }
 
 export function validatePreferencesRecord(data: unknown): PreferencesRecord {
@@ -129,6 +130,7 @@ export function validatePreferencesRecord(data: unknown): PreferencesRecord {
         : {}),
     },
     enabledWorkspaceId: typeof obj.enabledWorkspaceId === 'string' ? obj.enabledWorkspaceId : undefined,
+    ...(typeof obj.ruleMatchingEnabled === 'boolean' ? { ruleMatchingEnabled: obj.ruleMatchingEnabled } : {}),
     nudgeEnabled: typeof obj.nudgeEnabled === 'boolean' ? obj.nudgeEnabled : false,
   };
 }

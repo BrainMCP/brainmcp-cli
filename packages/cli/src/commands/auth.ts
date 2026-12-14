@@ -1,3 +1,5 @@
+import { cleanupNativeRules } from '../runtime/rules-sync.js';
+import { brainmcpCommand } from '../lib/cli-command.js';
 import { spawn, type ChildProcess, type SpawnOptions } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -119,7 +121,7 @@ export function resolveCompanionWorkspaceGrant(listed: CompanionWorkspacesRespon
     : '';
   if (accountDefault) {
     if (!ids.includes(accountDefault)) {
-      throw new Error('The default workspace of this CLI grant is not among the workspaces it can reach (it may be archived or require two-factor authentication). Run `brainmcp login` again (with `--force` if already signed in) and choose a reachable default workspace.');
+      throw new Error(`The default workspace of this CLI grant is not among the workspaces it can reach (it may be archived or require two-factor authentication). Run \`${brainmcpCommand('login')}\` again (with \`--force\` if already signed in) and choose a reachable default workspace.`);
     }
     return { workspaces: ids, defaultWorkspaceId: accountDefault };
   }
@@ -129,7 +131,7 @@ export function resolveCompanionWorkspaceGrant(listed: CompanionWorkspacesRespon
     .map((workspace) => normalizeWorkspaceId(workspace.id as string)))];
   if (marked.length === 1) return { workspaces: ids, defaultWorkspaceId: marked[0]! };
   if (ids.length === 1) return { workspaces: ids, defaultWorkspaceId: ids[0]! };
-  throw new Error('The OAuth server did not return a default workspace for this multi-workspace CLI grant. Run `brainmcp login` again (with `--force` if already signed in) and choose a default workspace in the browser.');
+  throw new Error(`The OAuth server did not return a default workspace for this multi-workspace CLI grant. Run \`${brainmcpCommand('login')}\` again (with \`--force\` if already signed in) and choose a default workspace in the browser.`);
 }
 
 export interface LoginCommandOptions {
@@ -322,7 +324,7 @@ async function storeSignInWithCapture(input: {
   const report = await resetCompanionLocalState(stateDir).catch((error: unknown) => {
     if (!unreadable) throw error;
     throw new Error('The capture settings of the account signing in could not be read, so this sign-in was not saved. ' +
-      `Repair or delete that file, then run \`brainmcp login\` again. ${error instanceof Error ? error.message : String(error)}`);
+      `Repair or delete that file, then run \`${brainmcpCommand('login')}\` again. ${error instanceof Error ? error.message : String(error)}`);
   });
   if (captureWorkspaceId) enableCapture({ baseDir: stateDir, workspaceId: captureWorkspaceId });
   const after = readPreferencesQuietly(stateDir);
@@ -355,6 +357,8 @@ async function storeSignInWithCapture(input: {
 export async function commitCompanionCredentials(input: {
   home: string | null;
   store: CredentialStore;
+  /** Resolves the credential store for the signing-in account once its state dir is selected. */
+  resolveTargetStore?: () => Promise<CredentialStore>;
   credentials: StoredCredentials;
   force?: boolean;
   captureWorkspaceId?: string;
@@ -372,16 +376,44 @@ export async function commitCompanionCredentials(input: {
       previousOwner === sanitizeAccountId(accountId);
     // Unclaimed legacy state belongs to its known old identity, never to the
     // account selected by a replacement login. Unknown-owner state stays flat.
-    if (input.home && !previousAccount && previous?.userId) migrateLegacyFlatState(input.home, previous.userId);
+    if (input.home && !previousAccount && previous?.userId) {
+      const home = input.home;
+      const legacyOwner = previous.userId;
+      const migrate = () => {
+        migrateLegacyFlatState(home, legacyOwner);
+        switchCurrentAccount(home, legacyOwner);
+      };
+      if (input.store.adoptLegacySecret) await input.store.adoptLegacySecret(legacyOwner, migrate);
+      else migrate();
+    }
     const stateDir = input.home ? switchCurrentAccount(input.home, accountId) : null;
+    let targetStore = input.store;
     let written: { replaced: StoredCredentials | null } | undefined;
+    const replacesGrant = previous?.authorizationId !== input.credentials.authorizationId;
+    const cleanPreviousRules = Boolean(input.home && previousOwner && (!sameAccount || replacesGrant));
     const storeSignIn = async () => {
-      const replaced = await input.store.withRefreshLock(async (latest) => {
-        await input.store.set(input.credentials);
+      if (input.resolveTargetStore) targetStore = await input.resolveTargetStore();
+      // Always acquire credentials.lock before native-rules.lock (same order as
+      // logout) so concurrent login/refresh and logout cannot AB-BA deadlock.
+      const replaced = await targetStore.withRefreshLock(async (latest) => {
+        const writeGrant = async () => {
+          await targetStore.set(input.credentials);
+          written = { replaced: latest };
+          if (input.home) switchCurrentAccount(input.home, accountId);
+        };
+        if (cleanPreviousRules) {
+          await cleanupNativeRules({
+            brainHome: input.home!,
+            accountId: previousOwner!,
+            clearCache: true,
+            afterCleanup: writeGrant,
+          });
+        } else {
+          await writeGrant();
+        }
         return latest;
       });
-      written = { replaced };
-      if (input.home) switchCurrentAccount(input.home, accountId);
+      written ??= { replaced };
     };
     try {
       let capture: CliLoginCaptureResult | null = null;
@@ -397,18 +429,18 @@ export async function commitCompanionCredentials(input: {
       // holds the new grant and the caller revokes it (revokeIssuedGrantOnFailure).
       if (written) {
         try {
-          if (written.replaced) await input.store.set(written.replaced);
-          else await input.store.clear();
+          if (written.replaced) await targetStore.set(written.replaced);
+          else await targetStore.clear();
         } catch {
           // Report the failure that stopped the sign-in.
         }
       }
       if (input.home && getCurrentAccountId(input.home) === sanitizeAccountId(accountId)) {
-        if (previousAccount) switchCurrentAccount(input.home, previousAccount);
+        if (previousOwner) switchCurrentAccount(input.home, previousOwner);
         else clearCurrentAccount(input.home);
       }
       if (!written && error instanceof SessionLockTimeoutError && error.sessionId === 'capture-queue') {
-        throw new Error('Another BrainMCP process kept the capture queue busy, so this sign-in was not saved. Run `brainmcp login` again.');
+        throw new Error(`Another BrainMCP process kept the capture queue busy, so this sign-in was not saved. Run \`${brainmcpCommand('login')}\` again.`);
       }
       throw error;
     }
@@ -489,7 +521,7 @@ export function warnOnHookRuntimeDrift(home: string | null, warn: (message: stri
   try {
     const drift = checkRuntimeDrift(cliPackageVersion(), home);
     if (!drift.passed) {
-      warn(`Note: ${drift.detail}. Lifecycle hooks installed by \`brainmcp init\` keep running that runtime, which may not read this sign-in correctly; run \`brainmcp init\` to update them (\`brainmcp doctor\` shows which runtime hooks use).`);
+      warn(`Note: ${drift.detail}. Lifecycle hooks installed by \`brainmcp init\` keep running that runtime, which may not read this sign-in correctly; run \`${brainmcpCommand('init')}\` to update them (\`${brainmcpCommand('doctor')}\` shows which runtime hooks use).`);
     }
   } catch {
     // Advisory only; `doctor` reports an unreadable runtime directory.
@@ -527,7 +559,7 @@ export function loginCaptureMessage(
   const queued = (count: number) => `${count} queued capture${count === 1 ? '' : 's'}`;
   const where = capture.workspaceId ? ` (workspace ${capture.workspaceId})` : '';
   if (capture.state === 'unreadable') {
-    return 'This account\'s capture settings could not be read, so this sign-in left digest capture as it was. Run `brainmcp doctor`.';
+    return `This account's capture settings could not be read, so this sign-in left digest capture as it was. Run \`${brainmcpCommand('doctor')}\`.`;
   }
   if (!capture.resetReason) {
     if (!capture.kept && capture.state !== 'on') return undefined;
@@ -535,17 +567,17 @@ export function loginCaptureMessage(
       ? `Digest capture stays paused${where} because the capture policy changed; run \`${captureReconsentCommand(prefs)}\` to accept it.`
       : `Digest capture ${capture.kept ? 'stays' : 'is'} on${where}.`];
     if (capture.promptsDropped) {
-      parts.push('Prompts are no longer included; run `brainmcp capture enable --include-prompts` to include them.');
+      parts.push(`Prompts are no longer included; run \`${brainmcpCommand('capture enable --include-prompts')}\` to include them.`);
     } else if (capture.state === 'on' && prefs?.consent.includePrompts) {
-      parts.push('Your prompts stay included; to stop including them, run `brainmcp capture enable`, which also discards captures already queued.');
+      parts.push(`Your prompts stay included; to stop including them, run \`${brainmcpCommand('capture enable')}\`, which also discards captures already queued.`);
     }
     if (capture.unusedDefaultWorkspaceId) {
-      const move = `brainmcp capture enable --workspace ${capture.unusedDefaultWorkspaceId}${prefs?.consent.includePrompts ? ' --include-prompts' : ''}`;
+      const move = brainmcpCommand(`capture enable --workspace ${capture.unusedDefaultWorkspaceId}${prefs?.consent.includePrompts ? ' --include-prompts' : ''}`);
       parts.push(`This sign-in's default workspace is ${capture.unusedDefaultWorkspaceId}; to move capture there, run \`${move}\`, which also discards captures already queued.`);
     }
     if (capture.queued > 0) parts.push(`${queued(capture.queued)} moved to this sign-in; the next lifecycle hook sends them.`);
     if (capture.queuedManual) {
-      parts.push(`${capture.queuedManual} queued manual capture${capture.queuedManual === 1 ? ' waits' : 's wait'} for \`brainmcp capture now\`.`);
+      parts.push(`${capture.queuedManual} queued manual capture${capture.queuedManual === 1 ? ' waits' : 's wait'} for \`${brainmcpCommand('capture now')}\`.`);
     }
     if (capture.unsendable) {
       parts.push(`${queued(capture.unsendable)} ${capture.unsendable === 1 ? 'is' : 'are'} not covered by the current capture consent and will not be sent.`);
@@ -559,7 +591,7 @@ export function loginCaptureMessage(
   if (capture.state === 'on') {
     return `Digest capture is on${where}. It was reset first because ${reason}${cancelled ? `: ${cancelled}` : '.'}`;
   }
-  const turnOn = credentials.scopes?.includes('digests:write') ? 'brainmcp capture enable' : 'brainmcp login --capture-digests --force';
+  const turnOn = brainmcpCommand(credentials.scopes?.includes('digests:write') ? 'capture enable' : 'login --capture-digests --force');
   return [`Digest capture is now off for this account because ${reason}.`, cancelled, `To turn it back on, run \`${turnOn}\`.`]
     .filter(Boolean).join(' ');
 }
@@ -573,6 +605,9 @@ export async function login(options: LoginCommandOptions = {}): Promise<void> {
   const { store } = options.serviceTokenStdin && !options.storeServiceToken
     ? { store: options.store ?? new MemoryCredentialStore() }
     : await resolveStore(options.store, options.allowFileCredentials, options.runtimeHome, options.allowFileCredentials);
+  const resolveTargetStore = options.store
+    ? undefined
+    : async () => (await resolveStore(undefined, options.allowFileCredentials, options.runtimeHome, options.allowFileCredentials)).store;
   const oauthClient = options.oauthClient ?? new OAuthClient();
 
   if (options.serviceTokenStdin) {
@@ -587,7 +622,7 @@ export async function login(options: LoginCommandOptions = {}): Promise<void> {
       throw new Error(`Service token input exceeds ${MAX_SERVICE_TOKEN_STDIN_BYTES} bytes.`);
     }
     if (options.storeServiceToken) {
-      await commitCompanionCredentials({ home: companionRuntimeHome(options), store, force: options.force, credentials: {
+      await commitCompanionCredentials({ home: companionRuntimeHome(options), store, resolveTargetStore, force: options.force, credentials: {
         version: 1,
         authType: 'service',
         serviceToken: token,
@@ -627,8 +662,8 @@ export async function login(options: LoginCommandOptions = {}): Promise<void> {
       ? 'Already authenticated. Pass --force to replace the stored companion credentials.'
       : existing.authType === 'service'
         // A service token has no OAuth scopes and can never capture digests.
-        ? 'Signed in with a stored service token, which cannot capture digests. Pass --force (`brainmcp login --capture-digests --force`) to replace it with an interactive sign-in that includes digest capture (digests:write).'
-        : 'Already authenticated with digest capture (digests:write). Run `brainmcp capture enable` to turn capture on, or pass --force (`brainmcp login --capture-digests --force`) to sign in again.');
+        ? `Signed in with a stored service token, which cannot capture digests. Pass --force (\`${brainmcpCommand('login --capture-digests --force')}\`) to replace it with an interactive sign-in that includes digest capture (digests:write).`
+        : `Already authenticated with digest capture (digests:write). Run \`${brainmcpCommand('capture enable')}\` to turn capture on, or pass --force (\`${brainmcpCommand('login --capture-digests --force')}\`) to sign in again.`);
   }
   const force = options.force || addsDigestScope;
   // A plain re-login (the hooks and `doctor` ask for one after a rejected
@@ -675,7 +710,7 @@ export async function login(options: LoginCommandOptions = {}): Promise<void> {
       humanOutput(CAPTURE_DISCLOSURE);
     }
     if (keepsDigestScope) {
-      humanOutput('Digest capture is on for this account, so this sign-in also asks for digest capture (digests:write). Signing in as the same account keeps capture on and its queued captures; another account starts with capture off. To sign in without capture, run `brainmcp capture disable` first.');
+      humanOutput(`Digest capture is on for this account, so this sign-in also asks for digest capture (digests:write). Signing in as the same account keeps capture on and its queued captures; another account starts with capture off. To sign in without capture, run \`${brainmcpCommand('capture disable')}\` first.`);
     }
     humanOutput('Opening browser to authenticate with BrainMCP:');
     humanOutput(`  ${authUrl}`);
@@ -751,7 +786,7 @@ export async function login(options: LoginCommandOptions = {}): Promise<void> {
       if (listed.account.scopes) {
         credentialsRecord.scopes = grantedCliScopes(scopes, listed.account.scopes.join(' '));
       }
-      const { replaced, capture } = await commitCompanionCredentials({ home, store, credentials: credentialsRecord, force,
+      const { replaced, capture } = await commitCompanionCredentials({ home, store, resolveTargetStore, credentials: credentialsRecord, force,
         captureWorkspaceId: options.captureDigests && credentialsRecord.scopes?.includes('digests:write')
           ? credentialsRecord.defaultWorkspaceId ?? undefined : undefined });
       return { credentialsRecord, grantedScopes, home, replaced, capture };
@@ -784,7 +819,7 @@ export async function login(options: LoginCommandOptions = {}): Promise<void> {
     // The scope was asked for before the browser showed who would sign in.
     if (previousAccount && previousAccount !== sanitizeAccountId(credentialsRecord.userId!) &&
         capture?.state === 'off' && credentialsRecord.scopes?.includes('digests:write')) {
-      humanOutput('This account was also granted digest upload (digests:write), which was asked for because capture was on for the account signed in before. Capture is off for this account; to sign in without that permission, run `brainmcp login --force`.');
+      humanOutput(`This account was also granted digest upload (digests:write), which was asked for because capture was on for the account signed in before. Capture is off for this account; to sign in without that permission, run \`${brainmcpCommand('login --force')}\`.`);
     }
     if (replacedGrant === 'failed') {
       humanOutput('Note: the server did not confirm revoking the sign-in this one replaced; it expires on its own, or revoke it from the dashboard.');
@@ -803,17 +838,27 @@ export async function logout(options: LogoutCommandOptions = {}): Promise<void> 
   const accountId = home ? getCurrentAccountId(home) : null;
   const stateDir = home ? resolveStateDir(home) : null;
 
+  const withAccountSwitchLock = async <T>(fn: () => Promise<T>): Promise<T> =>
+    home ? withSessionLock('account-switch', fn, { baseDir: path.join(home, 'shared') }) : fn();
+
   const current = await store.get();
   if (!current) {
     // An earlier logout removed the marker but the OS vault refused to delete
     // its copy (CredentialClearError): finish it, along with the local reset
     // that logout skipped. A vault that still refuses throws the same error.
-    // (retryPendingClear deletes only while no marker, so no new sign-in, exists.)
-    const finished = Boolean(await store.retryPendingClear?.());
-    if (finished) {
-      if (stateDir) await resetCompanionLocalState(stateDir);
-      if (home && getCurrentAccountId(home) === accountId) clearCurrentAccount(home);
-    }
+    // Serialize with login via account-switch and recheck latest under refresh lock
+    // so a concurrent sign-in is never wiped by a stale !current observation.
+    const finished = await withAccountSwitchLock(async () => {
+      const outcome = await store.withRefreshLock(async (latest) => {
+        if (latest) return { empty: false, cleared: false };
+        return { empty: true, cleared: Boolean(await store.retryPendingClear?.()) };
+      });
+      if (!outcome.empty) return false;
+      if (outcome.cleared && stateDir) await resetCompanionLocalState(stateDir);
+      if (home && accountId) await cleanupNativeRules({ brainHome: home, accountId, clearCache: true,
+        afterCleanup: () => { if (getCurrentAccountId(home) === accountId) clearCurrentAccount(home); } });
+      return outcome.cleared;
+    });
     const res: CliLogoutResponse = {
       status: 'logged_out',
       clearedCredentials: finished,
@@ -846,14 +891,22 @@ export async function logout(options: LogoutCommandOptions = {}): Promise<void> 
     }
   }
 
-  const clearedCredentials = await store.withRefreshLock(async (latest) => {
-    if (!latest || latest.userId !== current.userId || latest.authorizationId !== current.authorizationId || latest.authType !== current.authType) return false;
-    // A vault that refuses the delete throws CredentialClearError: the local
-    // marker is gone (nothing reads the grant), the account stays selected so
-    // the next `brainmcp logout` finds and retries the pending delete.
-    await store.clear();
+  // Acquire account-switch before touching local state (same outer lock as login),
+  // and release credentials.lock before capture-queue/native-rules cleanup so
+  // logout cannot AB-BA deadlock with login or background capture flushes.
+  const clearedCredentials = await withAccountSwitchLock(async () => {
+    const cleared = await store.withRefreshLock(async (latest) => {
+      if (!latest || latest.userId !== current.userId || latest.authorizationId !== current.authorizationId || latest.authType !== current.authType) return false;
+      // A vault that refuses the delete throws CredentialClearError: the local
+      // marker is gone (nothing reads the grant), the account stays selected so
+      // the next `brainmcp logout` finds and retries the pending delete.
+      await store.clear();
+      return true;
+    });
+    if (!cleared) return false;
     if (stateDir) await resetCompanionLocalState(stateDir);
-    if (home && getCurrentAccountId(home) === accountId) clearCurrentAccount(home);
+    if (home && accountId) await cleanupNativeRules({ brainHome: home, accountId, clearCache: true,
+      afterCleanup: () => { if (getCurrentAccountId(home) === accountId) clearCurrentAccount(home); } });
     return true;
   });
   if (!clearedCredentials) warning = 'The active credentials changed during logout and were preserved.';
@@ -889,7 +942,7 @@ export async function whoami(options: WhoamiCommandOptions = {}): Promise<CliWho
     if (options.json) {
       output(JSON.stringify(unauth, null, 2));
     } else {
-      output('Not logged in. Run `brainmcp login` to authenticate.');
+      output(`Not logged in. Run \`${brainmcpCommand('login')}\` to authenticate.`);
     }
     return unauth;
   }
@@ -922,8 +975,8 @@ export async function whoami(options: WhoamiCommandOptions = {}): Promise<CliWho
   } else {
     output(reauthRequired
       ? creds.reauthRequired?.reason === 'credentials_incomplete'
-        ? `Status: Stored sign-in is incomplete (${creds.reauthRequired.detail}). Run \`brainmcp login\` to sign in again.`
-        : 'Status: Sign-in expired or revoked. Run `brainmcp login` to sign in again.'
+        ? `Status: Stored sign-in is incomplete (${creds.reauthRequired.detail}). Run \`${brainmcpCommand('login')}\` to sign in again.`
+        : `Status: Sign-in expired or revoked. Run \`${brainmcpCommand('login')}\` to sign in again.`
       : `Status: Authenticated (${creds.authType})`);
     if (responseEnvelope.clientId) {
       output(`Client: ${responseEnvelope.clientId}`);

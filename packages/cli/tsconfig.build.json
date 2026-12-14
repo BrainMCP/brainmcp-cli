@@ -5,7 +5,9 @@
     "rootDir": "./src",
     "paths": {
       "@brainmcp/agent-config": ["./src/types/agent-config-stub.ts"],
-      "@brainmcp/api-client": ["./src/types/api-client-stub.ts"]
+      "@brainmcp/api-client": ["./src/types/api-client-stub.ts"],
+      "@brainmcp/types/rule-delivery": ["./src/types/rule-delivery-stub.ts"],
+      "@brainmcp/types/rule-triggers": ["./src/types/rule-triggers-stub.ts"]
     }
   },
   "include": ["src/**/*.ts", "src/**/*.d.ts"],

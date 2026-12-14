@@ -166,6 +166,17 @@ export function upsertClaudeManagedHooks(
   return root;
 }
 
+export function upsertClaudeRuleToolHook(existingJson: unknown, runtimePath: string, enabled: boolean): JsonRecord {
+  const root = objectRoot(existingJson);
+  const hooks = objectRoot(root.hooks);
+  const entries = replaceManagedEntries(hooks.PreToolUse, enabled
+    ? managedCommandGroup(runtimePath, 'claude-code', 'PreToolUse', { matcher: '*' }, { timeout: 2 })
+    : undefined);
+  if (entries.length) hooks.PreToolUse = entries;
+  else delete hooks.PreToolUse;
+  return cleanEmptyHooks(root, hooks);
+}
+
 export function removeClaudeManagedHooks(existingJson: unknown): unknown {
   return removeManagedHooks(existingJson);
 }

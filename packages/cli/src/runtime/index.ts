@@ -34,7 +34,7 @@ export const FROM_PLUGIN_ARG = '--from-plugin';
 /**
  * A plugin vendors the CLI package as `cli/`, and its hooks run
  * `cli/dist/runtime/index.js`, so the CLI entry is `cli/dist/index.js`. Without
- * it (the single-file runtime `init` installs), fall back to `brainmcp login`.
+ * it (the single-file runtime `init` installs), the default sign-in command applies.
  */
 export function pluginLoginCommand(runtimePath: string): string | undefined {
   const cliEntry = path.resolve(path.dirname(runtimePath), '..', 'index.js');
