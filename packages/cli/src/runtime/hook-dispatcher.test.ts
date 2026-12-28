@@ -94,6 +94,7 @@ const BRAIN_TOOLS: Record<string, boolean> = {
   brain_tags_set: false,
   brain_comment_create: false,
   brain_comment_list: true,
+  brain_journal_append: false,
   brain_workflow_due: true,
   brain_workflow_record_run: false,
   brain_skill_resolve: true,

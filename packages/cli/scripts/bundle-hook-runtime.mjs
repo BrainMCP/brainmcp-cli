@@ -20,7 +20,7 @@ const result = await build({
   bundle: true,
   platform: 'node',
   format: 'esm',
-  target: 'node22',
+  target: 'node26',
   outfile: outputPath,
   banner: { js: '#!/usr/bin/env node' },
   legalComments: 'none',

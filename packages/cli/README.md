@@ -2,7 +2,7 @@
 
 Safely configure [brain / brainmcp](https://www.brainmcp.ai) guidance and MCP connections for agent clients.
 
-Requires Node.js 22 or newer. The recommended command runs the latest published CLI directly, so
+Requires Node.js 26 or newer. The recommended command runs the latest published CLI directly, so
 there is no permanent global package to maintain.
 
 Full client walkthroughs: [Quickstart](https://www.brainmcp.ai/docs/quickstart) · [Claude Code](https://www.brainmcp.ai/docs/connect-claude-code) · [Cursor](https://www.brainmcp.ai/docs/connect-cursor) · [Codex](https://www.brainmcp.ai/docs/connect-codex) · [VS Code](https://www.brainmcp.ai/docs/connect-vscode) · [GitHub Copilot CLI](https://www.brainmcp.ai/docs/connect-copilot) · [Antigravity](https://www.brainmcp.ai/docs/connect-antigravity)
@@ -82,7 +82,7 @@ No API keys or OAuth secrets are written to config files.
 
 ## Guidance included in the current release
 
-Version `0.1.51` bundles guidance `2026.12.11` (updating `2026.11.19` from published `0.1.48` to `0.1.50`) with static digest-processing documentation and objective, user-scoped workspace-rule phrasing. CLI-managed hosts can rerun `init` after upgrading to refresh their instruction blocks and installed
+Version `0.1.52` bundles guidance `2026.12.11` (updating `2026.11.19` from published `0.1.48` to `0.1.50`) with static digest-processing documentation and objective, user-scoped workspace-rule phrasing. CLI-managed hosts can rerun `init` after upgrading to refresh their instruction blocks and installed
 skills. The matching plugins carry the same guidance. Versions `0.1.47` (published on npm 2026-11-15) and `0.1.46`
 (published 2026-11-13) bundled guidance `2026.11.10`.
 `0.1.45` (published 2026-11-09) keeps guidance `2026.11.02`. `0.1.44` was published on 2026-11-03 with guidance
@@ -977,7 +977,13 @@ Rerun `init` after upgrading, then trust BrainMCP's hooks in Codex once (startup
   MCP tool, no longer add paths to a digest. Codex digests now carry none, because `apply_patch`
   names its files only in the patch text.
 
-`0.1.51` (release candidate, guidance `2026.12.11`)
+`0.1.52` (release candidate, guidance `2026.12.11`)
+
+- The CLI and plugin hooks require Node.js 26 or newer. The bundled hook runtime targets Node.js 26.
+  Update Node.js on the host PATH before upgrading. The MCP server and skills work without Node.js.
+- The matching Claude Code, Codex and Cursor plugins carry the same guidance as 0.1.51.
+
+`0.1.51` (published 2026-12-15, npm `latest` checked 2026-12-28, guidance `2026.12.11`)
 
 - Guidance `2026.12.11` (building on `2026.12.10`) moves digest-processing protocol details into static tool/skill documentation (removing server-served `instructions.canonical`), points `using-brainmcp/SKILL.md` strictly to its bundled `references/session-workflow.md`, uses objective user-scoped workspace-rule phrasing, and adds `bundleNextCall` preview-recovery instructions for v2 Rule bundles.
 
@@ -1001,7 +1007,7 @@ Rerun `init` after upgrading, then trust BrainMCP's hooks in Codex once (startup
   plugin's hook, the counterpart of `plugin_hook_yielded_to_init`. Claude Code and Codex hooks still write nothing
   when they stand aside.
 
-`0.1.50` (published 2026-11-30, npm `latest` checked 2026-11-30, guidance `2026.11.19`, unchanged)
+`0.1.50` (published 2026-11-30, guidance `2026.11.19`, unchanged)
 
 - The matching Claude Code, Codex, and Cursor plugin artifacts use version `0.1.50`. The Grok Build plugin and the
   OpenAI directory package stay out of the published plugin tree.
@@ -1109,7 +1115,7 @@ The matching plugins were published on 2026-11-16.
 
 ## Requirements
 
-- Node.js 22+
+- Node.js 26+
 - A [brain](https://dash.brainmcp.ai) account and workspace for OAuth
 - A client version that supports remote HTTP MCP and browser OAuth
 

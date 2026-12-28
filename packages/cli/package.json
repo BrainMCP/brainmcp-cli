@@ -1,6 +1,6 @@
 {
   "name": "@brainmcp/brainmcp",
-  "version": "0.1.51",
+  "version": "0.1.52",
   "description": "Safely configure BrainMCP guidance and MCP connections across agent projects",
   "repository": {
     "type": "git",
@@ -33,16 +33,16 @@
     "@brainmcp/api-client": "file:../api-client",
     "@brainmcp/types": "file:../types",
     "@eslint/js": "^10.0.1",
-    "@types/node": "^22.20.8",
+    "@types/node": "^26.6.12",
     "esbuild": "0.28.2",
     "eslint": "^10.17.0",
     "tsx": "^4.23.16",
     "@typescript/native": "npm:typescript@7.0.2",
     "typescript": "npm:@typescript/typescript6@6.0.2",
-    "typescript-eslint": "^8.75.0"
+    "typescript-eslint": "^8.76.0"
   },
   "engines": {
-    "node": ">=22"
+    "node": ">=26"
   },
   "license": "MIT"
 }

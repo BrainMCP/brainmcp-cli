@@ -1,9 +1,9 @@
 {
   "package": "@brainmcp/brainmcp",
-  "version": "0.1.51",
-  "sourceCommit": "ff72293cbfd03ce93ad73a4f8990a4319ec7664b",
+  "version": "0.1.52",
+  "sourceCommit": "6d897cab0aadaf6712485bf3c880e6c346d24de8",
   "files": 135,
-  "treeDigest": "sha256-9b4a49cc6c7cf19cee420fe0053ce9ee1403e1c34b60e97a6b5686a29ea6eb3f",
+  "treeDigest": "sha256-c8dabb2d6bb8d46db80e158e0739067b946eb3d48121ca88457590fe1116d4cf",
   "fileList": [
     "LICENSE",
     "README.md",

@@ -126,9 +126,7 @@ function matchSegment(tokens: GlobToken[], segment: string): boolean {
   return matched[points.length] === 1;
 }
 
-/** Each bounded pattern token scans the input once. No regular expressions or recursion evaluate globs. */
-export function matchesRulePath(glob: string, relativePath: string): boolean {
-  const parsed = parsePathGlob(glob);
+function matchesParsedRulePath(parsed: ReturnType<typeof parsePathGlob>, relativePath: string): boolean {
   if (!parsed) return false;
   const path = relativePath.replace(/^\.\//, '').split('/');
   if (path.some((segment) => !segment || segment === '..' || segment === '.' || segment.includes('\\'))) return false;
@@ -145,6 +143,11 @@ export function matchesRulePath(glob: string, relativePath: string): boolean {
     matched = next;
   }
   return matched[path.length] === 1;
+}
+
+/** Each bounded pattern token scans the input once. No regular expressions or recursion evaluate globs. */
+export function matchesRulePath(glob: string, relativePath: string): boolean {
+  return matchesParsedRulePath(parsePathGlob(glob), relativePath);
 }
 
 export function matchesRuleTool(trigger: string, tool: string, command?: string): boolean {
@@ -174,10 +177,16 @@ export function matchesRuleKeyword(keyword: string, prompt: string): boolean {
 export function matchesRulePathInText(glob: string, text: string): boolean {
   const trimmed = text.trim();
   if (!trimmed) return false;
-  if (matchesRulePath(glob, trimmed)) return true;
+  const parsed = parsePathGlob(glob);
+  if (!parsed) return false;
+  if (matchesParsedRulePath(parsed, trimmed)) return true;
   for (const raw of trimmed.split(/\s+/)) {
-    const token = raw.replace(/^["'`([{<]+|["'`)\]}>.,;:!?]+$/g, '');
-    if (token && matchesRulePath(glob, token)) return true;
+    let start = 0;
+    let end = raw.length;
+    while (start < end && /["'`([{<]/.test(raw[start]!)) start++;
+    while (end > start && /["'`)\]}>.,;:!?]/.test(raw[end - 1]!)) end--;
+    const token = raw.slice(start, end);
+    if (token && matchesParsedRulePath(parsed, token)) return true;
   }
   return false;
 }
