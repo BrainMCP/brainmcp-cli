@@ -2,7 +2,7 @@
 
 Readable source of the published [`@brainmcp/brainmcp`](https://www.npmjs.com/package/@brainmcp/brainmcp) CLI, version 0.1.52. The brainMCP plugins bundle this CLI to run their lifecycle hooks; this repository lets anyone review what those hooks run.
 
-Generated from the private brainMCP monorepo at commit `6d897cab0aadaf6712485bf3c880e6c346d24de8` for each release. Do not edit it by hand; report issues to team@brainmcp.ai.
+Generated from the private brainMCP monorepo at commit `15263021bb580f5f3c7a60bb683e0867a340eaae` for each release. Do not edit it by hand; report issues to team@brainmcp.ai.
 
 ## Layout
 
